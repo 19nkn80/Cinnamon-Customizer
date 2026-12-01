@@ -1,0 +1,173 @@
+"""Installation and persistent per-panel configuration of the dock extension."""
+
+import json
+import hashlib
+from pathlib import Path
+import re
+import shutil
+import uuid
+
+from .backend import atomic_write
+
+
+EXTENSION_ID = "panel-dock@cinnamon-customizer.local"
+EXTENSION_SOURCE = Path(__file__).parent / "extension"
+PREVIOUS_EXTENSION_HASH = "2503376f818290daf8b5a3dc30453b9399acff3812a64d0d7a83dc81ab3acad0"
+PREVIOUS_RADIUS_EXTENSION_HASH = "658508332cc2093e90a3d5d4aa79b89d57d38689fadbc8dbfa4b45a5a364f889"
+PREVIOUS_PADDING_EXTENSION_HASH = "ef9cab79f4ad2616c424737cc7876c30fe72f6e101615764cca4ae0d0a4823c0"
+
+
+class DockManager:
+    def __init__(self, settings, panel_manager, data_home, state_dir, backup):
+        self.settings = settings
+        self.panel_manager = panel_manager
+        self.extension_dir = Path(data_home) / "cinnamon" / "extensions" / EXTENSION_ID
+        self.state_dir = Path(state_dir)
+        self.config_file = self.state_dir / "dock-layout.json"
+        self.status_file = self.state_dir / "dock-status.json"
+        self.backup = backup
+
+    def config(self):
+        if not self.config_file.exists():
+            return {"revision": "", "panels": {}}
+        with self.config_file.open(encoding="utf-8") as file:
+            config = json.load(file)
+        if (not isinstance(config, dict) or set(config) != {"revision", "panels"}
+                or not isinstance(config["revision"], str) or not isinstance(config["panels"], dict)):
+            raise ValueError("Die Dock-Konfiguration ist beschädigt.")
+        for panel_id, value in config["panels"].items():
+            if not isinstance(panel_id, str) or not re.fullmatch(r"[0-9]+", panel_id):
+                raise ValueError("Die Dock-Konfiguration enthält eine ungültige Panel-ID.")
+            self.validate(value)
+        return config
+
+    @staticmethod
+    def validate(value):
+        if (not isinstance(value, dict) or not value
+                or set(value) - {"length", "gap", "reserve", "radius"}):
+            raise ValueError("Ungültige Dock-Konfiguration.")
+        geometry = {"length", "gap", "reserve"} & set(value)
+        if geometry:
+            if geometry != {"length", "gap", "reserve"}:
+                raise ValueError("Unvollständige Dock-Abmessungen.")
+            if type(value["length"]) is not int or not 25 <= value["length"] <= 100:
+                raise ValueError("Die Dock-Länge muss zwischen 25 und 100 Prozent liegen.")
+            if type(value["gap"]) is not int or not 0 <= value["gap"] <= 100:
+                raise ValueError("Der Randabstand muss zwischen 0 und 100 liegen.")
+            if not isinstance(value["reserve"], bool):
+                raise ValueError("Ungültige Einstellung für den Fensterbereich.")
+        if "radius" in value and (type(value["radius"]) is not int or not 0 <= value["radius"] <= 50):
+            raise ValueError("Die Eckenrundung muss zwischen 0 und 50 liegen.")
+
+    def install(self):
+        if self.extension_dir.is_symlink():
+            raise RuntimeError("Das Erweiterungsverzeichnis ist ein symbolischer Link.")
+        if self.extension_dir.exists():
+            if {path.name for path in self.extension_dir.iterdir()} != {"metadata.json", "extension.js"}:
+                raise RuntimeError("Das Erweiterungsverzeichnis enthält unerwartete Dateien.")
+            for name in ("metadata.json", "extension.js"):
+                target = self.extension_dir / name
+                if target.is_symlink() or not target.is_file():
+                    raise RuntimeError("Die installierte Dock-Erweiterung unterscheidet sich; sie wird nicht überschrieben.")
+            metadata = (self.extension_dir / "metadata.json").read_bytes()
+            old_script = (self.extension_dir / "extension.js").read_bytes()
+            new_script = (EXTENSION_SOURCE / "extension.js").read_bytes()
+            if metadata != (EXTENSION_SOURCE / "metadata.json").read_bytes():
+                raise RuntimeError("Die installierte Dock-Erweiterung unterscheidet sich; sie wird nicht überschrieben.")
+            if old_script == new_script:
+                return None
+            if hashlib.sha256(old_script).hexdigest() not in {
+                    PREVIOUS_EXTENSION_HASH, PREVIOUS_RADIUS_EXTENSION_HASH, PREVIOUS_PADDING_EXTENSION_HASH}:
+                raise RuntimeError("Die installierte Dock-Erweiterung unterscheidet sich; sie wird nicht überschrieben.")
+            atomic_write(self.extension_dir / "extension.js", new_script.decode("utf-8"))
+            return old_script.decode("utf-8")
+        self.extension_dir.parent.mkdir(parents=True, exist_ok=True)
+        self.extension_dir.mkdir()
+        created = []
+        try:
+            for name in ("metadata.json", "extension.js"):
+                target = self.extension_dir / name
+                with target.open("xb") as file:
+                    created.append(target)
+                    with (EXTENSION_SOURCE / name).open("rb") as source:
+                        shutil.copyfileobj(source, file)
+        except Exception:
+            for path in created:
+                path.unlink()
+            self.extension_dir.rmdir()
+            raise
+        return None
+
+    def apply(self, panel_id, length, gap, reserve):
+        return self.update(panel_id, {"length": length, "gap": gap, "reserve": reserve})
+
+    def apply_radius(self, panel_id, radius):
+        return self.update(panel_id, {"radius": radius})
+
+    def update(self, panel_id, changes):
+        previous = self.config()
+        value = dict(previous["panels"].get(panel_id, {}))
+        value.update(changes)
+        self.validate(value)
+        if panel_id not in {item[0] for item in self.panel_manager.panels()}:
+            raise ValueError("Das ausgewählte Panel ist nicht mehr vorhanden.")
+        autohide = [entry for entry in self.settings.get_panels_autohide()
+                    if entry.split(":", 1)[0] == panel_id]
+        if len(autohide) > 1 or (autohide and autohide[0] not in (
+                f"{panel_id}:false", f"{panel_id}:true", f"{panel_id}:intel")):
+            raise ValueError("Die automatische Panel-Ausblendung ist ungültig konfiguriert.")
+        if "length" in value and autohide and autohide[0] != f"{panel_id}:false":
+            raise RuntimeError("Bitte zuerst das automatische Ausblenden dieses Panels deaktivieren.")
+        version = self.settings.cinnamon_version()
+        if not re.match(r"^6\.6(?:\.|$)", version):
+            raise RuntimeError(f"Die Dock-Erweiterung unterstützt derzeit nur Cinnamon 6.6 (aktuell: {version}).")
+        self.backup()
+        old_script = self.install()
+        config = {"revision": uuid.uuid4().hex, "panels": dict(previous["panels"])}
+        config["panels"][panel_id] = value
+        try:
+            atomic_write(self.config_file, json.dumps(config))
+            enabled = self.settings.get_enabled_extensions()
+            if EXTENSION_ID not in enabled:
+                self.settings.set_enabled_extensions(enabled + [EXTENSION_ID])
+            elif old_script is not None:
+                self.settings.reload_extension(EXTENSION_ID)
+        except Exception as error:
+            try:
+                atomic_write(self.config_file, json.dumps(previous))
+                if old_script is not None:
+                    atomic_write(self.extension_dir / "extension.js", old_script)
+            except OSError as rollback_error:
+                raise RuntimeError(f"Aktivierung fehlgeschlagen: {error}; Rücknahme fehlgeschlagen: {rollback_error}") from error
+            raise
+        return config["revision"]
+
+    def reset_all(self):
+        config = self.config()
+        if not config["panels"]:
+            return None
+        self.backup()
+        config["panels"] = {}
+        config["revision"] = uuid.uuid4().hex
+        atomic_write(self.config_file, json.dumps(config))
+        return config["revision"]
+
+    def reset(self, panel_id):
+        config = self.config()
+        if panel_id not in config["panels"]:
+            raise RuntimeError("Für dieses Panel ist kein Dock eingestellt.")
+        self.backup()
+        del config["panels"][panel_id]
+        config["revision"] = uuid.uuid4().hex
+        atomic_write(self.config_file, json.dumps(config))
+        return config["revision"]
+
+    def status(self, revision):
+        if not self.status_file.exists():
+            return None
+        with self.status_file.open(encoding="utf-8") as file:
+            status = json.load(file)
+        if (not isinstance(status, dict) or not isinstance(status.get("revision"), str)
+                or not isinstance(status.get("errors"), dict)):
+            raise ValueError("Die Rückmeldung der Dock-Erweiterung ist beschädigt.")
+        return status if status["revision"] == revision else None

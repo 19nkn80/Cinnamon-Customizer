@@ -1,0 +1,6 @@
+{
+  "uuid": "panel-dock@cinnamon-customizer.local",
+  "name": "Cinnamon Customizer Panel Dock",
+  "description": "Positions selected Cinnamon panels as floating docks.",
+  "cinnamon-version": ["6.6"]
+}
