@@ -1,6 +1,8 @@
 """GTK interface for live, reversible Cinnamon panel customization."""
 
 import os
+import copy
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import subprocess
 import sys
@@ -19,6 +21,7 @@ from .system import BackgroundSettings, CinnamonSettings, reload_theme
 
 
 ERRORS = (OSError, ValueError, RuntimeError, GLib.Error, subprocess.SubprocessError)
+SAVE_DELAY_MS = 250
 
 
 class Window(Gtk.ApplicationWindow):
@@ -36,13 +39,24 @@ class Window(Gtk.ApplicationWindow):
                                         self.manager.state_dir, self.manager.backup)
         self.loading = True
         self.pending = {}
+        self.inflight = None
+        self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="cinnamon-preview")
+        self.preview_values = {"panels": {}}
+        self.preview_pending = False
+        self.preview_active = False
+        self.preview_version = 0
+        self.dragging = set()
         self.dock_timer = None
         self.error_text = None
-        self.close_after_dock = False
+        self.closing = False
+        self.closed = False
+        self.reset_requested = False
+        self.reset_error = None
         self.background_manager = None
         self.background_signal_ids = []
 
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self.root = root
         self.set_child(root)
         self.notebook = Gtk.Notebook()
         self.notebook.set_vexpand(True)
@@ -71,6 +85,7 @@ class Window(Gtk.ApplicationWindow):
         box.append(Gtk.Label(label="Hintergrund-Deckkraft (%)", xalign=0))
         self.opacity = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 1)
         self.opacity.set_digits(0)
+        self.opacity.set_draw_value(True)
         self.opacity.connect("value-changed", self.schedule_theme)
         box.append(self.opacity)
 
@@ -86,6 +101,7 @@ class Window(Gtk.ApplicationWindow):
         panel_box.append(self.panel_size_label)
         self.panel_size = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 20, 60, 1)
         self.panel_size.set_digits(0)
+        self.panel_size.set_draw_value(True)
         self.panel_size.connect("value-changed", self.schedule_panel_size)
         panel_box.append(self.panel_size)
 
@@ -93,19 +109,30 @@ class Window(Gtk.ApplicationWindow):
         panel_box.append(self.radius_label)
         self.radius = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 50, 1)
         self.radius.set_digits(0)
+        self.radius.set_draw_value(True)
         self.radius.connect("value-changed", self.schedule_radius)
         panel_box.append(self.radius)
 
         panel_box.append(Gtk.Label(label="Dock-Länge (% der Bildschirmkante)", xalign=0))
         self.dock_length = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 25, 100, 1)
         self.dock_length.set_digits(0)
+        self.dock_length.set_draw_value(True)
         self.dock_length.connect("value-changed", self.schedule_dock)
         panel_box.append(self.dock_length)
         panel_box.append(Gtk.Label(label="Abstand zur Bildschirmkante (logische Pixel)", xalign=0))
         self.dock_gap = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 1)
         self.dock_gap.set_digits(0)
+        self.dock_gap.set_draw_value(True)
         self.dock_gap.connect("value-changed", self.schedule_dock)
         panel_box.append(self.dock_gap)
+        for scale in (self.opacity, self.panel_size, self.radius, self.dock_length, self.dock_gap):
+            controllers = scale.observe_controllers()
+            for index in range(controllers.get_n_items()):
+                controller = controllers.get_item(index)
+                if isinstance(controller, Gtk.GestureDrag):
+                    controller.connect("drag-begin", self.slider_begin, scale)
+                    controller.connect("drag-end", self.slider_end, scale)
+                    controller.connect("cancel", self.slider_cancel, scale)
         self.dock_reserve = Gtk.CheckButton(label="Platz für maximierte Fenster freihalten")
         self.dock_reserve.connect("toggled", self.schedule_dock)
         panel_box.append(self.dock_reserve)
@@ -166,21 +193,43 @@ class Window(Gtk.ApplicationWindow):
             self.background_remove.set_sensitive(False)
             self.background_current.set_text("Hintergrundverwaltung nicht verfügbar.")
             self.show_error(f"Fehler: {error}")
-        self.settings.settings.connect("changed::name", self.update_theme)
-        self.settings.panel_settings.connect("changed::panels-enabled", self.update_panels)
-        self.settings.panel_settings.connect("changed::panels-height", self.update_current_size)
+        self.settings_signal_ids = []
+        for settings, key, callback in (
+                (self.settings.settings, "name", self.update_theme),
+                (self.settings.panel_settings, "panels-enabled", self.update_panels),
+                (self.settings.panel_settings, "panels-height", self.update_current_size)):
+            handler = settings.connect(f"changed::{key}", self.settings_changed, callback)
+            self.settings_signal_ids.append((settings, handler))
         self.update_theme()
         self.load_theme_controls()
         self.update_panels()
         self.loading = False
         self.connect("close-request", self.on_close)
-        self.connect("destroy", self.cancel_all)
-        self.connect("destroy", self.disconnect_background)
+        self.connect("destroy", self.finish_window)
+
+    def settings_changed(self, _settings, _key, callback):
+        def update():
+            if not self.closed:
+                callback()
+            return GLib.SOURCE_REMOVE
+
+        GLib.idle_add(update)
 
     def disconnect_background(self, *_args):
         for settings, handler in self.background_signal_ids:
             settings.disconnect(handler)
         self.background_signal_ids.clear()
+
+    def finish_window(self, *_args):
+        if self.closed:
+            return
+        self.closed = True
+        self.cancel_all()
+        self.disconnect_background()
+        for settings, handler in self.settings_signal_ids:
+            settings.disconnect(handler)
+        self.settings_signal_ids.clear()
+        self.executor.shutdown(wait=False, cancel_futures=True)
 
     def refresh_current_background(self, *_args):
         if self.background_manager is None:
@@ -382,19 +431,19 @@ class Window(Gtk.ApplicationWindow):
                 self.panel_size_label.set_text("Kein Panel ausgewählt.")
                 return
             self.update_current_size()
-            pending_size = self.pending.get(("size", panel_id))
-            if pending_size:
-                self.panel_size.set_value(pending_size[2])
+            pending_size = self.pending_value(("size", panel_id))
+            if pending_size is not None:
+                self.panel_size.set_value(pending_size)
             options = self.dock_manager.config()["panels"].get(panel_id, {})
-            pending_radius = self.pending.get(("radius", panel_id))
-            radius = pending_radius[2] if pending_radius else options.get("radius", 12)
+            pending_radius = self.pending_value(("radius", panel_id))
+            radius = pending_radius if pending_radius is not None else options.get("radius", 12)
             self.radius.set_value(radius)
             self.radius_label.set_text(
-                "Eckenrundung (logische Pixel)" if pending_radius or "radius" in options
+                "Eckenrundung (logische Pixel)" if pending_radius is not None or "radius" in options
                 else "Eckenrundung (Theme-Standard; Regler bewegen)"
             )
-            pending_dock = self.pending.get(("dock", panel_id))
-            length, gap, reserve = pending_dock[2] if pending_dock else (
+            pending_dock = self.pending_value(("dock", panel_id))
+            length, gap, reserve = pending_dock if pending_dock is not None else (
                 options.get("length", 100), options.get("gap", 0), options.get("reserve", True))
             self.dock_length.set_value(length)
             self.dock_gap.set_value(gap)
@@ -417,7 +466,7 @@ class Window(Gtk.ApplicationWindow):
             dimension = "Höhe" if panels[panel_id][2] in ("top", "bottom") else "Breite"
             size = self.panel_manager.size(panel_id)
             self.panel_size_label.set_text(f"Panel-{dimension} (aktuell: {size}; logische Pixel, Bereich: 20–60)")
-            if ("size", panel_id) not in self.pending:
+            if self.pending_value(("size", panel_id)) is None:
                 previous_loading = self.loading
                 self.loading = True
                 self.panel_size.set_value(max(20, min(60, size)))
@@ -425,24 +474,112 @@ class Window(Gtk.ApplicationWindow):
         except ERRORS as error:
             self.show_error(f"Fehler: {error}")
 
-    def queue(self, key, action, value=None):
+    def pending_value(self, key):
+        if key in self.pending:
+            return self.pending[key][2]
+        if self.inflight is not None and self.inflight[0] == key:
+            return self.inflight[1]
+        return None
+
+    def slider_begin(self, _gesture, _x, _y, scale):
+        self.dragging.add(scale)
+
+    def slider_end(self, _gesture, _x, _y, scale):
+        self.dragging.discard(scale)
+        self.dispatch()
+
+    def slider_cancel(self, _gesture, _sequence, scale):
+        self.dragging.discard(scale)
+        self.dispatch()
+
+    def queue(self, key, action, value, message, dock=False):
         if self.loading:
             return
-        old = self.pending.pop(key, None)
-        if old is not None:
-            GLib.source_remove(old[0])
         self.error_text = None
         self.show_status("Änderung wird angewendet …")
 
-        def execute():
-            self.pending.pop(key, None)
-            try:
-                action()
-            except ERRORS as error:
-                self.show_error(f"Fehler: {error}")
-            return False
+        def ready():
+            if self.dragging:
+                return GLib.SOURCE_CONTINUE
+            _timer, latest_action, latest_value, latest_message, latest_dock = self.pending[key]
+            self.pending[key] = (None, latest_action, latest_value, latest_message, latest_dock)
+            self.dispatch()
+            return GLib.SOURCE_REMOVE
 
-        self.pending[key] = (GLib.timeout_add(350, execute), action, value)
+        old = self.pending.get(key)
+        if old is not None and old[0] is not None:
+            GLib.source_remove(old[0])
+        timer = GLib.timeout_add(SAVE_DELAY_MS, ready)
+        self.pending[key] = (timer, action, value, message, dock)
+        kind, panel_id = key
+        if kind == "theme":
+            self.preview_values.update(color=value[0], opacity=value[1])
+        else:
+            options = self.preview_values["panels"].setdefault(panel_id, {})
+            if kind == "size":
+                options["thickness"] = value
+            elif kind == "radius":
+                options["radius"] = value
+            else:
+                options.update(zip(("length", "gap", "reserve"), value))
+        self.preview_pending = True
+        self.preview_active = True
+        self.preview_version += 1
+        self.dispatch()
+
+    def dispatch(self):
+        if self.inflight is not None or self.reset_requested:
+            return
+        if self.preview_pending:
+            self.preview_pending = False
+            values = copy.deepcopy(self.preview_values)
+            self.inflight = (("preview", None), None)
+            future = self.executor.submit(self.dock_manager.preview, values)
+            future.add_done_callback(lambda result: GLib.idle_add(self.preview_finished, result, "", False))
+            return
+        if self.dragging:
+            return
+        for key, (timer, action, value, message, dock) in self.pending.items():
+            if timer is None:
+                del self.pending[key]
+                self.inflight = (key, value)
+                future = self.executor.submit(action)
+                future.add_done_callback(
+                    lambda result: GLib.idle_add(self.preview_finished, result, message, dock))
+                return
+        if not self.pending and self.preview_active:
+            version = self.preview_version
+            self.inflight = (("clear-preview", None), None)
+            future = self.executor.submit(self.dock_manager.clear_preview)
+            future.add_done_callback(lambda result: GLib.idle_add(self.preview_cleared, result, version))
+
+    def preview_cleared(self, future, version):
+        if version == self.preview_version:
+            self.preview_active = False
+            self.preview_values = {"panels": {}}
+        return self.preview_finished(future, "", False)
+
+    def preview_finished(self, future, message, dock):
+        self.inflight = None
+        if self.closed:
+            return GLib.SOURCE_REMOVE
+        try:
+            result = future.result()
+        except Exception as error:
+            self.show_error(f"Fehler: {error}")
+            if self.reset_requested:
+                self.reset_error = str(error)
+        else:
+            if dock:
+                self.wait_for_dock(result, message)
+            elif message:
+                self.show_status(message)
+        if self.reset_requested:
+            self.perform_reset()
+        else:
+            self.dispatch()
+            self.maybe_finish_close()
+        return GLib.SOURCE_REMOVE
 
     def schedule_theme(self, *_args):
         if self.loading:
@@ -452,11 +589,8 @@ class Window(Gtk.ApplicationWindow):
             round(rgba.red * 255), round(rgba.green * 255), round(rgba.blue * 255))
         opacity = round(self.opacity.get_value())
 
-        def apply():
-            self.manager.apply(color, opacity)
-            self.show_status("Panel-Farbe und Deckkraft angewendet.")
-
-        self.queue(("theme", None), apply)
+        self.queue(("theme", None), lambda: self.manager.apply(color, opacity), (color, opacity),
+                   "Panel-Farbe und Deckkraft angewendet.")
 
     def schedule_panel_size(self, *_args):
         panel_id = self.panel_selector.get_active_id()
@@ -464,11 +598,8 @@ class Window(Gtk.ApplicationWindow):
             return
         size = round(self.panel_size.get_value())
 
-        def apply():
-            self.panel_manager.apply(panel_id, size)
-            self.show_status(f"Panel {panel_id}: Größe angewendet.")
-
-        self.queue(("size", panel_id), apply, size)
+        self.queue(("size", panel_id), lambda: self.panel_manager.apply(panel_id, size), size,
+                   f"Panel {panel_id}: Größe angewendet.")
 
     def schedule_radius(self, *_args):
         panel_id = self.panel_selector.get_active_id()
@@ -477,11 +608,8 @@ class Window(Gtk.ApplicationWindow):
         radius = round(self.radius.get_value())
         self.radius_label.set_text("Eckenrundung (logische Pixel)")
 
-        def apply():
-            revision = self.dock_manager.apply_radius(panel_id, radius)
-            self.wait_for_dock(revision, f"Panel {panel_id}: Eckenrundung angewendet.")
-
-        self.queue(("radius", panel_id), apply, radius)
+        self.queue(("radius", panel_id), lambda: self.dock_manager.apply_radius(panel_id, radius), radius,
+                   f"Panel {panel_id}: Eckenrundung angewendet.", dock=True)
 
     def schedule_dock(self, *_args):
         panel_id = self.panel_selector.get_active_id()
@@ -491,11 +619,8 @@ class Window(Gtk.ApplicationWindow):
         gap = round(self.dock_gap.get_value())
         reserve = self.dock_reserve.get_active()
 
-        def apply():
-            revision = self.dock_manager.apply(panel_id, length, gap, reserve)
-            self.wait_for_dock(revision, f"Panel {panel_id}: Dock-Einstellungen angewendet.")
-
-        self.queue(("dock", panel_id), apply, (length, gap, reserve))
+        self.queue(("dock", panel_id), lambda: self.dock_manager.apply(panel_id, length, gap, reserve),
+                   (length, gap, reserve), f"Panel {panel_id}: Dock-Einstellungen angewendet.", dock=True)
 
     def wait_for_dock(self, revision, success):
         self.cancel_dock_timer()
@@ -513,24 +638,19 @@ class Window(Gtk.ApplicationWindow):
                     else:
                         self.show_status(success)
                     self.dock_timer = None
-                    if self.close_after_dock and self.error_text is None:
-                        self.cancel_all()
-                        self.disconnect_background()
-                        self.destroy()
-                    else:
-                        self.close_after_dock = False
+                    self.maybe_finish_close()
                     return False
                 if time.monotonic() >= deadline:
                     self.show_error(
                         "Keine Rückmeldung der Cinnamon-Erweiterung. Die gespeicherte Einstellung kann später aktiv werden."
                     )
                     self.dock_timer = None
-                    self.close_after_dock = False
+                    self.maybe_finish_close()
                     return False
             except ERRORS as error:
                 self.show_error(f"Fehler: {error}")
                 self.dock_timer = None
-                self.close_after_dock = False
+                self.maybe_finish_close()
                 return False
             return True
 
@@ -542,36 +662,74 @@ class Window(Gtk.ApplicationWindow):
             self.dock_timer = None
 
     def cancel_all(self, *_args):
-        for timer, _action, _value in self.pending.values():
-            GLib.source_remove(timer)
+        for timer, _action, _value, _message, _dock in self.pending.values():
+            if timer is not None:
+                GLib.source_remove(timer)
         self.pending.clear()
+        self.preview_pending = False
+        self.dragging.clear()
         self.cancel_dock_timer()
-        self.close_after_dock = False
 
     def on_close(self, *_args):
-        errors = []
-        for key, (timer, action, _value) in list(self.pending.items()):
-            GLib.source_remove(timer)
-            self.pending.pop(key)
-            try:
-                action()
-            except ERRORS as error:
-                errors.append(str(error))
-        if errors:
-            self.show_error("Änderungen nicht angewendet: " + "; ".join(errors))
+        if self.reset_requested:
             return True
-        if self.dock_timer is not None:
-            self.close_after_dock = True
+        self.dragging.clear()
+        if self.inflight is not None or self.pending or self.dock_timer is not None:
+            self.closing = True
+            self.root.set_sensitive(False)
+            for key, (timer, action, value, message, dock) in self.pending.items():
+                if timer is not None:
+                    GLib.source_remove(timer)
+                self.pending[key] = (None, action, value, message, dock)
+            self.dispatch()
             return True
-        self.cancel_all()
-        self.disconnect_background()
+        self.finish_window()
         return False
 
+    def maybe_finish_close(self):
+        if not self.closing or self.inflight is not None or self.pending or self.dock_timer is not None:
+            return
+        if self.error_text is not None:
+            self.closing = False
+            self.root.set_sensitive(True)
+            return
+        self.finish_window()
+        self.destroy()
+
     def reset_all(self, _button):
+        if self.reset_requested:
+            return
         self.cancel_all()
         self.error_text = None
+        self.reset_error = None
+        self.reset_requested = True
+        self.root.set_sensitive(False)
+        if self.inflight is not None:
+            self.show_status("Warte auf die laufende Änderung …")
+            return
+        self.perform_reset()
+
+    def perform_reset(self):
+        self.cancel_dock_timer()
+        self.inflight = ("reset", None)
+        previous_error = self.reset_error
+        self.reset_error = None
+
+        def reset():
+            return self.reset_backend(previous_error)
+
+        future = self.executor.submit(reset)
+        future.add_done_callback(lambda result: GLib.idle_add(self.reset_finished, result))
+
+    def reset_backend(self, previous_error):
         errors = []
+        if previous_error is not None:
+            errors.append(f"Vorherige Änderung: {previous_error}")
         revision = None
+        try:
+            self.dock_manager.clear_preview()
+        except ERRORS as error:
+            errors.append(f"Live-Vorschau: {error}")
         try:
             revision = self.dock_manager.reset_all()
         except ERRORS as error:
@@ -590,10 +748,24 @@ class Window(Gtk.ApplicationWindow):
                 self.manager.reset()
         except ERRORS as error:
             errors.append(f"Theme: {error}")
+        return revision, errors
+
+    def reset_finished(self, future):
+        self.inflight = None
+        if self.closed:
+            return GLib.SOURCE_REMOVE
+        self.reset_requested = False
+        self.preview_active = False
+        self.preview_values = {"panels": {}}
+        try:
+            revision, errors = future.result()
+        except Exception as error:
+            revision, errors = None, [str(error)]
         self.loading = True
         self.load_theme_controls()
         self.update_selected_panel()
         self.loading = False
+        self.root.set_sensitive(True)
         message = "Nicht alles zurückgesetzt: " + "; ".join(errors) if errors else "Alle Änderungen zurückgesetzt."
         if errors:
             self.show_error(message)
@@ -601,6 +773,7 @@ class Window(Gtk.ApplicationWindow):
             self.wait_for_dock(revision, message)
         else:
             self.show_status(message)
+        return GLib.SOURCE_REMOVE
 
 
 class Application(Gtk.Application):

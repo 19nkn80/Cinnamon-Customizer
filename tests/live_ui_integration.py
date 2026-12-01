@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import threading
 import time
 from unittest.mock import patch
 
@@ -29,6 +30,7 @@ def main():
             def __init__(self):
                 self.current = None
                 self.calls = []
+                self.times = []
 
             def values(self):
                 return self.current
@@ -36,6 +38,7 @@ def main():
             def apply(self, color, opacity):
                 self.current = (color, opacity)
                 self.calls.append(self.current)
+                self.times.append(time.monotonic())
 
             def state(self):
                 return {"theme": "test"} if self.current else None
@@ -73,7 +76,15 @@ def main():
             def __init__(self):
                 self.panels = {}
                 self.calls = []
+                self.previews = []
+                self.cleared = 0
                 self.count = 0
+
+            def preview(self, values):
+                self.previews.append(values)
+
+            def clear_preview(self):
+                self.cleared += 1
 
             def config(self):
                 return {"revision": "", "panels": self.panels}
@@ -106,12 +117,169 @@ def main():
         app.activate()
         window = app.props.active_window
         assert window is not None and window.get_visible()
+
+        def wait_for_idle():
+            deadline = time.monotonic() + 5
+            while (window.pending or window.inflight or window.dock_timer or window.reset_requested):
+                assert time.monotonic() < deadline, "Vorschau wurde nicht abgeschlossen"
+                GLib.MainContext.default().iteration(False)
+                time.sleep(.005)
+
         assert [window.notebook.get_tab_label_text(window.notebook.get_nth_page(i))
                 for i in range(window.notebook.get_n_pages())] == ["Panel&Dock", "Desktop Hintergrund"]
+
+        original_theme = window.settings.get_theme()
+        window.dock_manager.preview = lambda _values: None
+        window.dock_manager.clear_preview = lambda: None
+        window.manager.reload_theme = lambda: None
+        window.opacity.set_value(60)
+        wait_for_idle()
+        assert window.manager.values()[1] == 60
+        assert window.settings.get_theme() == window.manager.state()["theme"]
+        assert list((Path(home) / "state" / "cinnamon-customizer" / "backups").glob("*.dconf"))
+        window.reset_all(None)
+        wait_for_idle()
+        assert window.settings.get_theme() == original_theme and window.manager.state() is None
+
         theme, panels, dock = Theme(), Panels(), Dock()
         window.manager, window.panel_manager, window.dock_manager = theme, panels, dock
         window.update_panels()
         assert not window.pending and not theme.calls and not panels.calls and not dock.calls
+        setting_thread = threading.Thread(target=lambda: window.settings.set_theme("worker-theme-test"))
+        setting_thread.start()
+        setting_thread.join()
+        deadline = time.monotonic() + 2
+        while "worker-theme-test" not in window.theme_label.get_text() and time.monotonic() < deadline:
+            GLib.MainContext.default().iteration(False)
+            time.sleep(.005)
+        assert "worker-theme-test" in window.theme_label.get_text()
+        window.loading = True
+        for scale, value in ((window.opacity, 40), (window.panel_size, 35),
+                             (window.radius, 15), (window.dock_length, 65), (window.dock_gap, 20)):
+            previous = scale.get_value()
+            assert scale.get_draw_value()
+            scale.set_value(value)
+            assert scale.get_layout().get_text() == str(value)
+            scale.set_value(previous)
+        window.loading = False
+
+        started = threading.Event()
+        released = threading.Event()
+        finished = threading.Event()
+        ticks = []
+        original_apply = theme.apply
+
+        def slow_apply(color, opacity):
+            started.set()
+            released.wait(2)
+            finished.set()
+            original_apply(color, opacity)
+
+        theme.apply = slow_apply
+        window.opacity.set_value(30)
+
+        def tick():
+            if started.is_set() and not released.is_set() and not finished.is_set():
+                ticks.append(time.monotonic())
+                window.opacity.set_value(32 if len(ticks) % 2 else 33)
+            return not released.is_set() and not finished.is_set()
+
+        GLib.timeout_add(10, tick)
+        deadline = time.monotonic() + 4
+        while not started.is_set() and time.monotonic() < deadline:
+            GLib.MainContext.default().iteration(False)
+            time.sleep(.005)
+        assert started.is_set()
+        window.opacity.set_value(31)
+        window.opacity.set_value(32)
+        window.opacity.set_value(33)
+        end = time.monotonic() + .25
+        while time.monotonic() < end and not finished.is_set():
+            GLib.MainContext.default().iteration(False)
+            time.sleep(.005)
+        window.opacity.set_value(33)
+        released.set()
+        assert len(ticks) >= 5, (
+            f"GTK blockiert während einer langsamen Theme-Anwendung: "
+            f"ticks={len(ticks)}, started={started.is_set()}, pending={window.pending}, inflight={window.inflight}"
+        )
+        print(f"UI-Timer während langsamer Vorschau: {len(ticks)} Ereignisse, "
+              f"maximaler Abstand {max(b - a for a, b in zip(ticks, ticks[1:])) * 1000:.1f} ms")
+        while (window.pending or window.inflight) and time.monotonic() < deadline:
+            GLib.MainContext.default().iteration(False)
+            time.sleep(.005)
+        assert not window.pending and window.inflight is None
+        assert [call[1] for call in theme.calls] == [30, 33], theme.calls
+        theme.apply = original_apply
+        theme.calls.clear()
+        theme.times.clear()
+
+        controllers = window.opacity.observe_controllers()
+        drag = next(controllers.get_item(i) for i in range(controllers.get_n_items())
+                    if isinstance(controllers.get_item(i), Gtk.GestureDrag))
+        drag.emit("drag-begin", 0.0, 0.0)
+        assert window.opacity in window.dragging
+        for latest in range(16):
+            window.opacity.set_value(20 + latest)
+            window.panel_size.set_value(25 + latest)
+            window.radius.set_value(10 + latest)
+            window.dock_length.set_value(35 + latest)
+            window.dock_gap.set_value(10 + latest)
+            deadline = time.monotonic() + .05
+            while time.monotonic() < deadline:
+                GLib.MainContext.default().iteration(False)
+                time.sleep(.005)
+        assert not theme.calls and not panels.calls and not dock.calls, "Beim Ziehen wurde dauerhaft gespeichert"
+        assert len(dock.previews) >= 3, "Keine direkte Vorschau während des Ziehens"
+        assert dock.previews[-1]["opacity"] == 20 + latest
+        assert dock.previews[-1]["panels"]["1"]["thickness"] == 25 + latest
+        drag.emit("drag-end", 0.0, 0.0)
+        assert not window.dragging
+        deadline = time.monotonic() + 2
+        while (window.pending or window.inflight or window.dock_timer) and time.monotonic() < deadline:
+            GLib.MainContext.default().iteration(False)
+            time.sleep(.01)
+        assert not window.pending and not window.inflight and not window.dock_timer
+        assert theme.calls[-1][1] == 20 + latest
+        assert panels.calls[-1] == ("1", 25 + latest)
+        assert ("radius", "1", 10 + latest) in dock.calls
+        assert ("dock", "1", 35 + latest, 10 + latest, True) in dock.calls
+        assert len(theme.calls) == 1 and len(panels.calls) == 1
+        assert dock.cleared and not window.preview_active
+
+        theme, panels, dock = Theme(), Panels(), Dock()
+        window.manager, window.panel_manager, window.dock_manager = theme, panels, dock
+        window.update_panels()
+
+        panel_started = threading.Event()
+        panel_released = threading.Event()
+        panel_apply = panels.apply
+
+        def slow_panel(panel_id, value):
+            panel_started.set()
+            panel_released.wait(2)
+            panel_apply(panel_id, value)
+
+        panels.apply = slow_panel
+        window.panel_size.set_value(47)
+        deadline = time.monotonic() + 4
+        while not panel_started.is_set() and time.monotonic() < deadline:
+            GLib.MainContext.default().iteration(False)
+            time.sleep(.005)
+        assert panel_started.is_set()
+        window.panel_selector.set_active_id("2")
+        window.panel_selector.set_active_id("1")
+        assert window.panel_size.get_value() == 47
+        panel_released.set()
+        while (window.pending or window.inflight) and time.monotonic() < deadline:
+            GLib.MainContext.default().iteration(False)
+            time.sleep(.005)
+        assert panels.current["1"] == 47
+
+        theme, panels, dock = Theme(), Panels(), Dock()
+        window.manager, window.panel_manager, window.dock_manager = theme, panels, dock
+        window.update_panels()
+
         window.panel_size.set_value(45)
         window.radius.set_value(18)
         window.panel_selector.set_active_id("2")
@@ -124,15 +292,43 @@ def main():
         window.opacity.set_value(50)
 
         deadline = time.monotonic() + 4
-        while (window.pending or window.dock_timer) and time.monotonic() < deadline:
+        while (window.pending or window.inflight or window.dock_timer) and time.monotonic() < deadline:
             GLib.MainContext.default().iteration(False)
             time.sleep(.01)
-        assert not window.pending and not window.dock_timer
+        assert not window.pending and not window.inflight and not window.dock_timer
         assert set(panels.calls) == {("1", 45), ("2", 50)}, panels.calls
         assert ("radius", "1", 18) in dock.calls, dock.calls
         assert ("dock", "2", 70, 0, True) in dock.calls, dock.calls
         assert theme.calls and theme.calls[-1][1] == 50
 
+        started.clear()
+        released.clear()
+        finished.clear()
+        original_apply = theme.apply
+        theme.apply = slow_apply
+        window.opacity.set_value(51)
+        deadline = time.monotonic() + 4
+        while not started.is_set() and time.monotonic() < deadline:
+            GLib.MainContext.default().iteration(False)
+            time.sleep(.005)
+        assert started.is_set()
+        window.panel_size.set_value(55)
+        window.reset_all(None)
+        assert window.reset_requested and not window.pending
+        released.set()
+        while (window.reset_requested or window.inflight or window.dock_timer) and time.monotonic() < deadline:
+            GLib.MainContext.default().iteration(False)
+            time.sleep(.005)
+        assert not window.reset_requested and not window.inflight and not window.dock_timer
+        assert theme.current is None and panels.current == {"1": 40, "2": 40}
+        assert not dock.panels and ("2", 55) not in panels.calls
+        theme.apply = original_apply
+
+        window.panel_size.set_value(50)
+        deadline = time.monotonic() + 2
+        while (window.pending or window.inflight) and time.monotonic() < deadline:
+            GLib.MainContext.default().iteration(False)
+            time.sleep(.005)
         window.panel_size.set_value(55)
         window.reset_all(None)
         deadline = time.monotonic() + 1
@@ -196,6 +392,7 @@ def main():
         assert settings.picture_uri() == Gio.File.new_for_path(str(copy)).get_uri()
         assert not settings.slideshow_enabled()
         window.reset_all(None)
+        wait_for_idle()
         assert settings.picture_uri() == Gio.File.new_for_path(str(copy)).get_uri(), "panel reset changed wallpaper"
         window.background_remove.emit("clicked")
         respond(Gtk.ResponseType.NO)
@@ -210,19 +407,47 @@ def main():
         panels.original.update({"1": 40, "2": 40})
         panels.blocked = "1"
         window.reset_all(None)
+        wait_for_idle()
         assert panels.current == {"1": 45, "2": 40}
         assert "extern geändert" in window.status.get_text()
 
+        def fail_apply(_color, _opacity):
+            raise RuntimeError("Testfehler beim Anwenden")
+
+        original_apply = theme.apply
+        theme.apply = fail_apply
+        window.opacity.set_value(44)
+        window.close()
+        deadline = time.monotonic() + 3
+        while window.closing and time.monotonic() < deadline:
+            GLib.MainContext.default().iteration(False)
+            time.sleep(.005)
+        assert window in app.get_windows() and window.root.get_sensitive()
+        assert "Testfehler beim Anwenden" in window.status.get_text()
+        theme.apply = original_apply
+
+        started.clear()
+        released.clear()
+        finished.clear()
+        theme.apply = slow_apply
+        window.opacity.set_value(47)
+        deadline = time.monotonic() + 4
+        while not started.is_set() and time.monotonic() < deadline:
+            GLib.MainContext.default().iteration(False)
+            time.sleep(.005)
+        assert started.is_set()
         window.panel_size.set_value(43)
         window.radius.set_value(22)
         window.close()
-        assert window.close_after_dock
+        assert window.closing
+        released.set()
         deadline = time.monotonic() + 2
         while window in app.get_windows() and time.monotonic() < deadline:
             GLib.MainContext.default().iteration(False)
             time.sleep(.01)
         assert window not in app.get_windows() and ("radius", "2", 22) in dock.calls
         assert panels.current["2"] == 43, "closing lost a pending edit"
+        assert theme.current[1] == 47
         assert not window.background_signal_ids
 
         app.activate()

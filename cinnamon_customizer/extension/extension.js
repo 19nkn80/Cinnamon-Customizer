@@ -6,6 +6,10 @@ const PopupMenu = imports.ui.popupMenu;
 const STATE_DIR = GLib.build_filenamev([GLib.get_user_state_dir(), "cinnamon-customizer"]);
 const CONFIG_PATH = GLib.build_filenamev([STATE_DIR, "dock-layout.json"]);
 const STATUS_PATH = GLib.build_filenamev([STATE_DIR, "dock-status.json"]);
+const PREVIEW_IFACE = `<node><interface name="io.github.CinnamonCustomizer">
+    <method name="Preview"><arg type="s" direction="in"/><arg type="s" direction="out"/></method>
+    <method name="ClearPreview"/>
+</interface></node>`;
 
 let controller = null;
 
@@ -15,11 +19,20 @@ class DockController {
         this.blocked = new Map();
         this.idle = 0;
         this.lastStatus = "";
+        this.preview = {panels: {}};
+        this.previewOwner = null;
+        this.previewWatch = 0;
+        this.savedConfig = {revision: "", panels: {}};
+        this.configDirty = true;
+        this.dbus = Gio.DBusExportedObject.wrapJSObject(PREVIEW_IFACE, this);
+        this.dbus.export(Gio.DBus.session, "/org/Cinnamon/Customizer");
         this.monitor = Gio.File.new_for_path(STATE_DIR).monitor_directory(Gio.FileMonitorFlags.NONE, null);
         this.monitorId = this.monitor.connect("changed", (_monitor, file, other) => {
             if ((file && file.get_basename() === "dock-layout.json") ||
-                (other && other.get_basename() === "dock-layout.json"))
+                (other && other.get_basename() === "dock-layout.json")) {
+                this.configDirty = true;
                 this.schedule();
+            }
         });
         this.settingsIds = [
             global.settings.connect("changed::panels-enabled", () => this.schedule()),
@@ -61,6 +74,8 @@ class DockController {
     }
 
     load() {
+        if (!GLib.file_test(CONFIG_PATH, GLib.FileTest.EXISTS))
+            return {revision: "", panels: {}};
         let [ok, bytes] = GLib.file_get_contents(CONFIG_PATH);
         if (!ok)
             throw new Error("Dock-Konfiguration konnte nicht gelesen werden");
@@ -71,9 +86,63 @@ class DockController {
         return config;
     }
 
+    PreviewAsync([text], invocation) {
+        try {
+            let owner = invocation.get_sender();
+            if (this.previewOwner && this.previewOwner !== owner)
+                throw new Error("Eine andere Anwendung verwendet die Panel-Vorschau");
+            let values = JSON.parse(text);
+            if (!values || typeof values !== "object" || !values.panels || Array.isArray(values.panels) ||
+                typeof values.panels !== "object" || Object.keys(values).some(k => !["panels", "color", "opacity"].includes(k)))
+                throw new Error("Ungültige Panel-Vorschau");
+            if (("color" in values || "opacity" in values) &&
+                (!/^#[0-9a-fA-F]{6}$/.test(values.color) || !Number.isInteger(values.opacity) ||
+                 values.opacity < 0 || values.opacity > 100))
+                throw new Error("Ungültige Vorschaufarbe");
+            for (let [id, options] of Object.entries(values.panels)) {
+                if (!/^[0-9]+$/.test(id) || !options || typeof options !== "object" ||
+                    Array.isArray(options) || Object.keys(options).some(k =>
+                        !["length", "gap", "reserve", "radius", "thickness"].includes(k)) ||
+                    ("thickness" in options && (!Number.isInteger(options.thickness) ||
+                        options.thickness < 20 || options.thickness > 60)))
+                    throw new Error("Ungültige Panel-Vorschau");
+            }
+            if (!this.previewOwner) {
+                this.previewOwner = owner;
+                this.previewWatch = Gio.bus_watch_name_on_connection(
+                    Gio.DBus.session, owner, Gio.BusNameWatcherFlags.NONE, null, () => this.clearPreview());
+            }
+            this.preview = values;
+            let errors = this.update();
+            invocation.return_value(new GLib.Variant("(s)", [JSON.stringify(errors)]));
+        } catch (error) {
+            invocation.return_dbus_error("io.github.CinnamonCustomizer.Error", String(error));
+        }
+    }
+
+    ClearPreviewAsync(_params, invocation) {
+        if (this.previewOwner && this.previewOwner !== invocation.get_sender()) {
+            invocation.return_dbus_error("io.github.CinnamonCustomizer.Error", "Die Vorschau gehört einer anderen Anwendung");
+            return;
+        }
+        this.clearPreview();
+        invocation.return_value(null);
+    }
+
+    clearPreview() {
+        if (this.previewWatch)
+            Gio.bus_unwatch_name(this.previewWatch);
+        this.previewWatch = 0;
+        this.previewOwner = null;
+        this.preview = {panels: {}};
+        this.configDirty = true;
+        this.update();
+    }
+
     add(panel) {
         let record = {panel, allocationId: 0, destroyId: 0, styleId: 0, strut: null,
-                      originalStyle: panel.actor.get_style(), appliedStyle: null, padding: null, geometry: false};
+                      originalStyle: panel.actor.get_style(), appliedStyle: null, padding: null,
+                      geometry: false, geometryTarget: null};
         record.allocationId = panel.actor.connect("notify::allocation", () => this.schedule());
         record.styleId = panel.actor.connect("notify::style", () => this.schedule());
         record.destroyId = panel.actor.connect("destroy", () => {
@@ -97,6 +166,7 @@ class DockController {
             record.panel.actor.disconnect(record.allocationId);
             record.panel.actor.disconnect(record.destroyId);
             record.panel.actor.disconnect(record.styleId);
+            this.stopGeometryAnimation(record);
             if (record.appliedStyle !== null && record.panel.actor.get_style() === record.appliedStyle)
                 record.panel.actor.set_style(record.originalStyle);
             if (record.geometry) {
@@ -111,7 +181,8 @@ class DockController {
 
     apply(record, config) {
         let panel = record.panel;
-        if ("radius" in config) {
+        let live = this.preview.panels[String(panel.panelId)];
+        if ("radius" in config || "color" in config) {
             let current = panel.actor.get_style();
             if (record.appliedStyle === null) {
                 record.originalStyle = current;
@@ -123,16 +194,35 @@ class DockController {
                 throw new Error("Der Panel-Stil wurde extern geändert");
             let original = record.originalStyle || "";
             let separator = original.trim() && !original.trim().endsWith(";") ? ";" : "";
-            let style = original + separator + ` border-radius: ${config.radius}px;`;
+            let style = original + separator;
+            if ("color" in config) {
+                let rgb = [1, 3, 5].map(i => parseInt(config.color.slice(i, i + 2), 16));
+                style += ` background-color: rgba(${rgb.join(",")},${config.opacity / 100});` +
+                    " background-image: none; background-gradient-direction: none;";
+            }
+            if ("radius" in config)
+                style += ` border-radius: ${config.radius}px;`;
+            if (live || "color" in this.preview)
+                style += " transition-duration: 80ms;";
             if (config.radius > 0) {
-                let inset = Math.min(config.radius, panel._getScaledPanelHeight() / (2 * global.ui_scale));
+                let inset = Math.min(config.radius, (config.thickness || panel._getScaledPanelHeight() / global.ui_scale) / 2);
                 let horizontal = panel.panelPosition === 0 || panel.panelPosition === 1;
                 let sides = horizontal ? [[1, "right"], [3, "left"]] : [[0, "top"], [2, "bottom"]];
                 for (let [index, side] of sides)
                     style += ` padding-${side}: ${Math.max(record.padding[index], inset)}px;`;
             }
-            if (current !== style)
+            if (current !== style) {
+                let previousGeometry = live && record.geometry
+                    ? [panel.actor.x, panel.actor.y, panel.actor.width, panel.actor.height] : null;
                 panel.actor.set_style(style);
+                // Cinnamon's style-changed handler resets geometry and cancels transitions.
+                panel.actor.ensure_style();
+                if (previousGeometry) {
+                    this.stopGeometryAnimation(record);
+                    panel.actor.set_position(previousGeometry[0], previousGeometry[1]);
+                    panel.actor.set_size(previousGeometry[2], previousGeometry[3]);
+                }
+            }
             record.appliedStyle = style;
         } else if (record.appliedStyle !== null) {
             if (panel.actor.get_style() === record.appliedStyle)
@@ -140,8 +230,9 @@ class DockController {
             record.appliedStyle = null;
             record.padding = null;
         }
-        if (!("length" in config)) {
+        if (!("length" in config) && !("thickness" in config)) {
             if (record.geometry) {
+                this.stopGeometryAnimation(record);
                 if (record.strut) {
                     Main.layoutManager.removeChrome(record.strut);
                     record.strut.destroy();
@@ -157,11 +248,11 @@ class DockController {
         }
         let monitor = global.display.get_monitor_geometry(panel.monitorIndex);
         let horizontal = panel.panelPosition === 0 || panel.panelPosition === 1;
-        let thickness = panel._getScaledPanelHeight();
-        let gap = config.gap * global.ui_scale;
+        let thickness = "thickness" in config ? config.thickness * global.ui_scale : panel._getScaledPanelHeight();
+        let gap = (config.gap || 0) * global.ui_scale;
         let span = horizontal ? monitor.width : monitor.height;
         let depth = horizontal ? monitor.height : monitor.width;
-        let length = Math.round(span * config.length / 100);
+        let length = Math.round(span * (config.length || 100) / 100);
         if (gap + thickness >= depth)
             throw new Error("Randabstand ist für diesen Monitor zu groß");
         let x, y, width, height, sx, sy, sw, sh;
@@ -186,7 +277,21 @@ class DockController {
         }
         Main.layoutManager._chrome.modifyActorParams(panel.actor, {affectsStruts: false});
         record.geometry = true;
-        if (config.reserve) {
+        let reserve = config.reserve !== false;
+        if (live && ("length" in live || "thickness" in live)) {
+            // Keep maximized windows still until the preview is saved.
+            let saved = this.savedConfig.panels[String(panel.panelId)] || {};
+            let depth = panel._getScaledPanelHeight() + (saved.gap || 0) * global.ui_scale;
+            reserve = saved.reserve !== false;
+            if (horizontal) {
+                sy = panel.panelPosition === 0 ? monitor.y : monitor.y + monitor.height - depth;
+                sh = depth;
+            } else {
+                sx = panel.panelPosition === 2 ? monitor.x : monitor.x + monitor.width - depth;
+                sw = depth;
+            }
+        }
+        if (reserve) {
             if (!record.strut) {
                 record.strut = new Clutter.Actor({opacity: 0, reactive: false});
                 Cinnamon.util_set_hidden_from_pick(record.strut, true);
@@ -202,20 +307,55 @@ class DockController {
             record.strut.destroy();
             record.strut = null;
         }
-        if (panel.actor.width !== width || panel.actor.height !== height)
-            panel.actor.set_size(width, height);
-        if (panel.actor.x !== x || panel.actor.y !== y)
-            panel.actor.set_position(x, y);
+        let target = [x, y, width, height].join(":");
+        let atTarget = panel.actor.x === x && panel.actor.y === y &&
+            panel.actor.width === width && panel.actor.height === height;
+        if (live) {
+            let moving = ["x", "y", "width", "height"].some(key => panel.actor.get_transition(key));
+            if (record.geometryTarget !== target || (!moving && !atTarget)) {
+                record.geometryTarget = target;
+                panel.actor.ease({x, y, width, height, duration: 80, mode: Clutter.AnimationMode.EASE_OUT_QUAD});
+            }
+        } else {
+            this.stopGeometryAnimation(record);
+            if (!atTarget) {
+                panel.actor.set_size(width, height);
+                panel.actor.set_position(x, y);
+            }
+        }
         panel._setClipRegion(false);
         panel._clearPanelBarriers();
         Main.layoutManager.updateChrome();
     }
 
+    stopGeometryAnimation(record) {
+        if (record.geometryTarget === null)
+            return;
+        for (let key of ["x", "y", "width", "height"])
+            record.panel.actor.remove_transition(key);
+        record.geometryTarget = null;
+    }
+
     update() {
         let config;
         try {
-            config = this.load();
+            if (this.configDirty) {
+                this.savedConfig = this.load();
+                this.configDirty = false;
+            }
+            config = {revision: this.savedConfig.revision, panels: {}};
+            for (let [id, options] of Object.entries(this.savedConfig.panels))
+                config.panels[id] = Object.assign({}, options);
+            for (let [id, options] of Object.entries(this.preview.panels))
+                config.panels[id] = Object.assign(config.panels[id] || {}, options);
             let panels = Main.panelManager.getPanels().filter(panel => panel);
+            if ("color" in this.preview) {
+                for (let panel of panels) {
+                    let id = String(panel.panelId);
+                    config.panels[id] = Object.assign(config.panels[id] || {},
+                        {color: this.preview.color, opacity: this.preview.opacity});
+                }
+            }
             let active = new Map(panels.map(panel => [String(panel.panelId), panel]));
             for (let id of this.blocked.keys()) {
                 if (!config.panels[id])
@@ -245,7 +385,9 @@ class DockController {
                           options.length > 100 || !Number.isInteger(options.gap) || options.gap < 0 ||
                           options.gap > 100 || typeof options.reserve !== "boolean")) ||
                         (("radius" in options) && (!Number.isInteger(options.radius) || options.radius < 0 ||
-                          options.radius > 50)) || (!("length" in options) && !("radius" in options)))
+                          options.radius > 50)) ||
+                        (!("length" in options) && !("radius" in options) &&
+                         !("color" in options) && !("thickness" in options)))
                         throw new Error("Ungültige Dock-Abmessungen");
                     let record = this.records.get(id) || this.add(panel);
                     this.apply(record, options);
@@ -258,11 +400,13 @@ class DockController {
                 }
             }
             this.status({revision: config.revision, errors});
+            return errors;
         } catch (error) {
             global.logError("Cinnamon Customizer Dock: " + error);
             for (let id of Array.from(this.records.keys()))
                 this.remove(id);
             this.status({revision: "", errors: {"global": String(error)}});
+            return {"global": String(error)};
         }
     }
 
@@ -275,6 +419,9 @@ class DockController {
     }
 
     destroy() {
+        this.dbus.unexport();
+        if (this.previewWatch)
+            Gio.bus_unwatch_name(this.previewWatch);
         if (PopupMenu.PopupMenu.prototype._calculatePosition === this.menuPosition)
             PopupMenu.PopupMenu.prototype._calculatePosition = this.originalMenuPosition;
         if (this.idle)

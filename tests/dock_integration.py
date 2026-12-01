@@ -110,6 +110,9 @@ def main():
 
                 manager = DockManager(SettingsProxy(), PanelsProxy(), home / "data", state, lambda: None)
                 evaluate("global.__originalMenuPosition = imports.ui.popupMenu.PopupMenu.prototype._calculatePosition")
+                manager.preview({"panels": {"1": {"radius": 12}}})
+                assert not manager.config_file.exists(), "first preview created a saved layout"
+                manager.clear_preview()
                 revision = manager.apply("1", 60, 15, True)
                 wait_for(lambda: UUID in call(
                     "GetRunningXletUUIDs", GLib.Variant("(s)", ("extension",)), "(as)"
@@ -238,6 +241,103 @@ def main():
                 assert result["y"] == monitor["y"] + monitor["height"] - result["height"] - 15, result
                 wait_for(lambda: geometry()["work"]["height"] == monitor["height"] - result["height"] - 15,
                          "reserved work area")
+
+                saved_config = manager.config_file.read_bytes()
+                saved_heights = evaluate("global.settings.get_strv('panels-height')")
+                original_style = evaluate(
+                    "imports.ui.main.panelManager.getPanels().find(p => p && p.panelId === 1).actor.get_style()")
+                backup_calls = []
+                manager.backup = lambda: backup_calls.append(True)
+                theme_reloads = evaluate("""(() => {
+                    let main = imports.ui.main;
+                    global.__savedLoadTheme = main.loadTheme;
+                    global.__previewThemeReloads = 0;
+                    main.loadTheme = function(...args) {
+                        global.__previewThemeReloads++;
+                        return global.__savedLoadTheme.apply(this, args);
+                    };
+                    return global.__previewThemeReloads;
+                })()""")
+                evaluate("""(() => {
+                    let p = imports.ui.main.panelManager.getPanels().find(p => p && p.panelId === 1);
+                    global.__previewFrames = [];
+                    global.__previewPaint = global.stage.connect('after-paint', () =>
+                        global.__previewFrames.push([p.actor.width, p.actor.height]));
+                })()""")
+                preview_times = []
+                for step in range(20):
+                    start = time.monotonic()
+                    manager.preview({"color": "#336699", "opacity": 50 + step, "panels": {
+                        "1": {"length": 50 + step, "gap": 10, "reserve": False,
+                              "radius": step, "thickness": 40 + step},
+                    }})
+                    preview_times.append((time.monotonic() - start) * 1000)
+                    time.sleep(.016)
+                live = wait_for(lambda: (lambda g: g if g["height"] == 59 else None)(geometry()),
+                                "direct thickness preview")
+                preview_frames = evaluate("""(() => {
+                    global.stage.disconnect(global.__previewPaint);
+                    return global.__previewFrames;
+                })()""")
+                assert preview_frames and all(
+                    round(monitor["width"] * .5) <= w <= round(monitor["width"] * .69)
+                    for w, _h in preview_frames
+                ), f"Painted panel width jumped outside the preview range: {preview_frames}"
+                assert live["width"] == round(monitor["width"] * .69), live
+                assert live["y"] == monitor["height"] - 59 - 10, live
+                assert live["work"]["height"] == monitor["height"] - thickness - 15, live
+                assert manager.config_file.read_bytes() == saved_config, "preview wrote the saved configuration"
+                assert evaluate("global.settings.get_strv('panels-height')") == saved_heights
+                assert not backup_calls, "preview created backups for intermediate values"
+                assert evaluate("global.__previewThemeReloads") == theme_reloads, "preview reloaded the shell theme"
+                preview_color = evaluate("""(() => {
+                    let p = imports.ui.main.panelManager.getPanels().find(p => p && p.panelId === 1);
+                    let c = p.actor.get_theme_node().get_background_color();
+                    return [c.red, c.green, c.blue, c.alpha];
+                })()""")
+                assert preview_color[:3] == [51, 102, 153] and abs(preview_color[3] - 176) <= 1, preview_color
+                evaluate("""(() => {
+                    let p = imports.ui.main.panelManager.getPanels().find(p => p && p.panelId === 1);
+                    global.__previewFrameWidths = [];
+                    global.__previewPaint = global.stage.connect('after-paint', () =>
+                        global.__previewFrameWidths.push(p.actor.width));
+                })()""")
+                manager.preview({"panels": {"1": {"length": 40, "gap": 20, "reserve": False, "thickness": 25}}})
+                wait_for(lambda: geometry()["width"] == round(monitor["width"] * .4) and
+                         geometry()["height"] == 25, "animated preview endpoint")
+                frame_widths = evaluate("""(() => {
+                    global.stage.disconnect(global.__previewPaint);
+                    return global.__previewFrameWidths;
+                })()""")
+                intermediate = {w for w in frame_widths if round(monitor["width"] * .4) < w <
+                                round(monitor["width"] * .69)}
+                assert len(intermediate) >= 2, f"Preview jumped instead of interpolating: {frame_widths}"
+                manager.clear_preview()
+                wait_for(lambda: geometry()["height"] == thickness and
+                         geometry()["width"] == round(monitor["width"] * .6), "preview restoration")
+                assert evaluate(
+                    "imports.ui.main.panelManager.getPanels().find(p => p && p.panelId === 1).actor.get_style()"
+                ) == original_style
+                assert evaluate("global.__previewThemeReloads") == 0
+                owner_connection = manager.preview_connection
+                temporary_connection = Gio.DBusConnection.new_for_address_sync(
+                    os.environ["DBUS_SESSION_BUS_ADDRESS"],
+                    Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION,
+                    None, None,
+                )
+                manager.preview_connection = temporary_connection
+                manager.preview({"panels": {"1": {"radius": 17, "thickness": 55}}})
+                wait_for(lambda: geometry()["height"] == 55, "temporary client preview")
+                temporary_connection.close_sync(None)
+                manager.preview_connection = owner_connection
+                wait_for(lambda: geometry()["height"] == thickness, "preview cleanup after client disconnect")
+                assert manager.config_file.read_bytes() == saved_config
+                evaluate("imports.ui.main.loadTheme = global.__savedLoadTheme; delete global.__savedLoadTheme")
+                print(f"Direct preview: {len(preview_times)} updates, "
+                      f"median {sorted(preview_times)[len(preview_times) // 2]:.1f} ms; "
+                      f"{len(preview_frames)} rendered frames without geometry resets; "
+                      "no theme reload, GSettings write or intermediate backup", flush=True)
+
                 check_menu(1)
                 check_menu(1, applet=True)
                 check_drop_target("""imports.ui.main.panelManager.getPanels()

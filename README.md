@@ -10,13 +10,19 @@ anpassen kannst.
 - **Desktop Hintergrund:** Bilder auswählen, hinzufügen und entfernen.
   Originaldateien bleiben erhalten; die Anwendung verwaltet eigene Kopien.
 
+Beim Ziehen ändert die Cinnamon-Erweiterung das Panel direkt, ohne das Theme
+ständig neu zu laden. Kurze native Übergänge verbinden die Vorschauwerte.
+Gespeichert wird nach dem Loslassen bzw. einer kurzen
+Eingabepause. Applet-Größen und der Platz für maximierte Fenster werden erst
+dann angepasst.
+
 ## Voraussetzungen
 
 - Eine laufende Cinnamon-Sitzung mit den Cinnamon-GSettings-Schemas
 - Python 3, PyGObject, GTK 4 und `dconf`
 - Git zum Klonen oder `unzip` zum Entpacken des Archivs
 
-Die Dock-Erweiterung unterstützt derzeit **Cinnamon 6.6** und wurde unter X11
+Die Panel-Live-Vorschau und Dock-Erweiterung unterstützen derzeit **Cinnamon 6.6** und wurden unter X11
 getestet. Wayland und andere Cinnamon-Versionen sind nicht verifiziert.
 Für die Dock-Funktion muss das automatische Ausblenden des Panels ausgeschaltet
 sein.
@@ -63,9 +69,11 @@ nicht erforderlich.
 - Vor Änderungen an Cinnamon-Einstellungen wird ein dconf-Backup unter
   `${XDG_STATE_HOME:-~/.local/state}/cinnamon-customizer/backups/` angelegt.
   Ein vollständiges automatisches Einspielen des Backups ist noch nicht
-  implementiert. Die Backups können persönliche Einstellungen enthalten.
-- Beim ersten Ändern von Dock oder Rundung wird die mitgelieferte
+  implementiert. Die flüchtige Vorschau erzeugt keine Zwischenstand-Backups.
+  Gespeicherte Backups können persönliche Einstellungen enthalten.
+- Beim ersten Ändern eines Panels wird die mitgelieferte
   Cinnamon-Erweiterung installiert und aktiviert.
+  Beim Beenden oder Absturz verwirft sie ungespeicherte Vorschauwerte.
 - **Panel- und Dock-Änderungen zurücksetzen** stellt die entsprechenden
   Einstellungen wieder her, verändert aber nicht den Desktop-Hintergrund.
   Die Dock-Erweiterung bleibt installiert und aktiviert und kann in Cinnamon

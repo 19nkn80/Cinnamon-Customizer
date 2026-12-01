@@ -5,7 +5,10 @@ import hashlib
 from pathlib import Path
 import re
 import shutil
+import time
 import uuid
+
+from gi.repository import Gio, GLib
 
 from .backend import atomic_write
 
@@ -15,6 +18,11 @@ EXTENSION_SOURCE = Path(__file__).parent / "extension"
 PREVIOUS_EXTENSION_HASH = "2503376f818290daf8b5a3dc30453b9399acff3812a64d0d7a83dc81ab3acad0"
 PREVIOUS_RADIUS_EXTENSION_HASH = "658508332cc2093e90a3d5d4aa79b89d57d38689fadbc8dbfa4b45a5a364f889"
 PREVIOUS_PADDING_EXTENSION_HASH = "ef9cab79f4ad2616c424737cc7876c30fe72f6e101615764cca4ae0d0a4823c0"
+PREVIOUS_GTK_EXTENSION_HASH = "643bcedec1218e0b2ba14ac82632e1ddd26523680c6deaeae42df77fd2aa5e75"
+PREVIOUS_DIRECT_PREVIEW_EXTENSION_HASH = "7b442146cd38f9ff7b56afbdb08ce27e583f4a5e6019121d6a7e2a2aa76158a9"
+PREVIOUS_ANIMATED_PREVIEW_EXTENSION_HASH = "b5d3d72896acb91ced4e517cba5ff4d492a7edfb5e0f8f45b36d08ac26e2bcef"
+PREVIEW_PATH = "/org/Cinnamon/Customizer"
+PREVIEW_INTERFACE = "io.github.CinnamonCustomizer"
 
 
 class DockManager:
@@ -26,6 +34,7 @@ class DockManager:
         self.config_file = self.state_dir / "dock-layout.json"
         self.status_file = self.state_dir / "dock-status.json"
         self.backup = backup
+        self.preview_connection = None
 
     def config(self):
         if not self.config_file.exists():
@@ -77,7 +86,9 @@ class DockManager:
             if old_script == new_script:
                 return None
             if hashlib.sha256(old_script).hexdigest() not in {
-                    PREVIOUS_EXTENSION_HASH, PREVIOUS_RADIUS_EXTENSION_HASH, PREVIOUS_PADDING_EXTENSION_HASH}:
+                    PREVIOUS_EXTENSION_HASH, PREVIOUS_RADIUS_EXTENSION_HASH, PREVIOUS_PADDING_EXTENSION_HASH,
+                    PREVIOUS_GTK_EXTENSION_HASH, PREVIOUS_DIRECT_PREVIEW_EXTENSION_HASH,
+                    PREVIOUS_ANIMATED_PREVIEW_EXTENSION_HASH}:
                 raise RuntimeError("Die installierte Dock-Erweiterung unterscheidet sich; sie wird nicht überschrieben.")
             atomic_write(self.extension_dir / "extension.js", new_script.decode("utf-8"))
             return old_script.decode("utf-8")
@@ -97,6 +108,65 @@ class DockManager:
             self.extension_dir.rmdir()
             raise
         return None
+
+    def prepare_preview(self):
+        if self.preview_connection is not None:
+            return
+        version = self.settings.cinnamon_version()
+        if not re.match(r"^6\.6(?:\.|$)", version):
+            raise RuntimeError(f"Die Live-Vorschau unterstützt derzeit nur Cinnamon 6.6 (aktuell: {version}).")
+        self.state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        old_script = self.install()
+        try:
+            enabled = self.settings.get_enabled_extensions()
+            if EXTENSION_ID not in enabled:
+                self.backup()
+                self.settings.set_enabled_extensions(enabled + [EXTENSION_ID])
+            elif old_script is not None:
+                self.settings.reload_extension(EXTENSION_ID)
+        except Exception as error:
+            if old_script is not None:
+                try:
+                    atomic_write(self.extension_dir / "extension.js", old_script)
+                except OSError as rollback_error:
+                    raise RuntimeError(f"Vorschau-Aktivierung fehlgeschlagen: {error}; "
+                                       f"Rücknahme fehlgeschlagen: {rollback_error}") from error
+            raise
+        connection = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        deadline = time.monotonic() + 8
+        while True:
+            try:
+                result = connection.call_sync(
+                    "org.Cinnamon", PREVIEW_PATH, "org.freedesktop.DBus.Introspectable", "Introspect",
+                    None, GLib.VariantType.new("(s)"), Gio.DBusCallFlags.NO_AUTO_START, 1000, None,
+                )
+                if PREVIEW_INTERFACE not in result.unpack()[0]:
+                    raise RuntimeError("Die Cinnamon-Erweiterung stellt die Live-Vorschau noch nicht bereit.")
+                break
+            except (GLib.Error, RuntimeError):
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(.05)
+        self.preview_connection = connection
+
+    def preview(self, values):
+        self.prepare_preview()
+        result = self.preview_connection.call_sync(
+            "org.Cinnamon", PREVIEW_PATH, PREVIEW_INTERFACE, "Preview",
+            GLib.Variant("(s)", (json.dumps(values),)), GLib.VariantType.new("(s)"),
+            Gio.DBusCallFlags.NO_AUTO_START, 2000, None,
+        )
+        errors = json.loads(result.unpack()[0])
+        if errors:
+            raise RuntimeError("Panel-Vorschau: " + "; ".join(f"{key}: {value}" for key, value in errors.items()))
+
+    def clear_preview(self):
+        if self.preview_connection is None:
+            return
+        self.preview_connection.call_sync(
+            "org.Cinnamon", PREVIEW_PATH, PREVIEW_INTERFACE, "ClearPreview",
+            None, GLib.VariantType.new("()"), Gio.DBusCallFlags.NO_AUTO_START, 2000, None,
+        )
 
     def apply(self, panel_id, length, gap, reserve):
         return self.update(panel_id, {"length": length, "gap": gap, "reserve": reserve})

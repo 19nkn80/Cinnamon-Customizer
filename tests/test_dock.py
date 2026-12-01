@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from cinnamon_customizer.dock import DockManager, EXTENSION_ID, EXTENSION_SOURCE
 
@@ -125,7 +125,8 @@ class DockTests(unittest.TestCase):
         self.settings.extensions.append(EXTENSION_ID)
         digest = hashlib.sha256(old_script).hexdigest()
         for constant in ("PREVIOUS_EXTENSION_HASH", "PREVIOUS_RADIUS_EXTENSION_HASH",
-                         "PREVIOUS_PADDING_EXTENSION_HASH"):
+                         "PREVIOUS_PADDING_EXTENSION_HASH", "PREVIOUS_GTK_EXTENSION_HASH",
+                         "PREVIOUS_DIRECT_PREVIEW_EXTENSION_HASH", "PREVIOUS_ANIMATED_PREVIEW_EXTENSION_HASH"):
             with self.subTest(constant=constant):
                 (self.manager.extension_dir / "extension.js").write_bytes(old_script)
                 self.settings.reloaded.clear()
@@ -134,6 +135,31 @@ class DockTests(unittest.TestCase):
                 self.assertEqual((self.manager.extension_dir / "extension.js").read_bytes(),
                                  (EXTENSION_SOURCE / "extension.js").read_bytes())
                 self.assertEqual(self.settings.reloaded, [EXTENSION_ID])
+
+    def test_preview_activates_once_without_persisting_intermediate_values(self):
+        connection = Mock()
+        introspection = Mock()
+        introspection.unpack.return_value = ('<interface name="io.github.CinnamonCustomizer"/>',)
+        accepted = Mock()
+        accepted.unpack.return_value = ("{}",)
+        connection.call_sync.side_effect = [introspection, accepted, accepted, None]
+        with patch("cinnamon_customizer.dock.Gio.bus_get_sync", return_value=connection):
+            self.manager.preview({"panels": {"1": {"radius": 10}}})
+            self.manager.preview({"panels": {"1": {"radius": 20}}})
+            self.manager.clear_preview()
+        self.assertIn(EXTENSION_ID, self.settings.extensions)
+        self.assertEqual(len(self.backups), 1)
+        self.assertFalse(self.manager.config_file.exists())
+        self.assertEqual([call.args[3] for call in connection.call_sync.call_args_list],
+                         ["Introspect", "Preview", "Preview", "ClearPreview"])
+
+    def test_preview_reports_extension_errors(self):
+        connection = Mock()
+        connection.call_sync.return_value.unpack.return_value = ('{"1":"Panel ist nicht vorhanden"}',)
+        self.manager.preview_connection = connection
+        with self.assertRaisesRegex(RuntimeError, "Panel ist nicht vorhanden"):
+            self.manager.preview({"panels": {"1": {"radius": 20}}})
+        self.assertFalse(self.manager.config_file.exists())
 
     def test_rejects_modified_extension_even_with_matching_metadata(self):
         self.manager.extension_dir.mkdir(parents=True)
