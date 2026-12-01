@@ -1,6 +1,6 @@
 # Cinnamon Customizer
 
-Eine GTK-3-Anwendung, mit der du Cinnamon-Panels und den Desktop-Hintergrund
+Eine GTK-4-Anwendung, mit der du Cinnamon-Panels und den Desktop-Hintergrund
 anpassen kannst.
 
 ## Funktionen
@@ -13,7 +13,7 @@ anpassen kannst.
 ## Voraussetzungen
 
 - Eine laufende Cinnamon-Sitzung mit den Cinnamon-GSettings-Schemas
-- Python 3, PyGObject, GTK 3 und `dconf`
+- Python 3, PyGObject, GTK 4 und `dconf`
 - Git zum Klonen oder `unzip` zum Entpacken des Archivs
 
 Die Dock-Erweiterung unterstützt derzeit **Cinnamon 6.6** und wurde unter X11
@@ -28,19 +28,19 @@ In einer bereits eingerichteten Cinnamon-Installation:
 **Linux Mint / Ubuntu:**
 
 ```sh
-sudo apt install python3 python3-gi gir1.2-gtk-3.0 dconf-cli git
+sudo apt install python3 python3-gi gir1.2-gtk-4.0 dconf-cli git
 ```
 
 **Fedora:**
 
 ```sh
-sudo dnf install python3 python3-gobject gtk3 dconf git
+sudo dnf install python3 python3-gobject gtk4 dconf git
 ```
 
 **Arch Linux:**
 
 ```sh
-sudo pacman -S --needed python python-gobject gtk3 dconf git
+sudo pacman -S --needed python python-gobject gtk4 dconf git
 ```
 
 ## Installation und Start

@@ -21,8 +21,9 @@ def main():
         os.environ["XDG_STATE_HOME"] = str(Path(home) / "state")
         import gi
         gi.require_version("GdkPixbuf", "2.0")
+        gi.require_version("Gtk", "4.0")
         from gi.repository import GdkPixbuf, Gio, GLib, Gtk
-        from cinnamon_customizer.app import Application, Window
+        from cinnamon_customizer.app import Application
 
         class Theme:
             def __init__(self):
@@ -102,7 +103,9 @@ def main():
 
         app = Application()
         assert app.register(None)
-        window = Window(app)
+        app.activate()
+        window = app.props.active_window
+        assert window is not None and window.get_visible()
         assert [window.notebook.get_tab_label_text(window.notebook.get_nth_page(i))
                 for i in range(window.notebook.get_n_pages())] == ["Panel&Dock", "Desktop Hintergrund"]
         theme, panels, dock = Theme(), Panels(), Dock()
@@ -148,30 +151,57 @@ def main():
         backgrounds = window.background_manager
         backups = []
         backgrounds.backup = lambda: backups.append(True)
-        with patch("cinnamon_customizer.app.Gtk.FileChooserDialog") as chooser:
-            chooser.return_value.run.return_value = Gtk.ResponseType.ACCEPT
-            chooser.return_value.get_filename.return_value = str(source)
-            window.background_add.clicked()
-            chooser.return_value.destroy.assert_called_once()
+        native_chooser = Gtk.FileChooserNative
+        dialogs = []
+
+        def create_chooser(*args, **kwargs):
+            dialog = native_chooser(*args, **kwargs)
+            dialogs.append(dialog)
+            return dialog
+
+        with patch("cinnamon_customizer.app.Gtk.FileChooserNative", side_effect=create_chooser):
+            window.background_add.emit("clicked")
+            assert dialogs[0].get_visible()
+            dialogs[0].emit("response", Gtk.ResponseType.CANCEL)
+            assert not dialogs[0].get_visible()
+            assert not backgrounds.images()
+            window.background_add.emit("clicked")
+            assert dialogs[1].set_file(Gio.File.new_for_path(str(source)))
+            deadline = time.monotonic() + 5
+            while dialogs[1].get_file() is None and time.monotonic() < deadline:
+                GLib.MainContext.default().iteration(False)
+                time.sleep(.01)
+            assert dialogs[1].get_file() is not None
+            dialogs[1].emit("response", Gtk.ResponseType.ACCEPT)
+            assert not dialogs[1].get_visible()
         copy = window.background_list.get_selected_row().image_path
         assert copy.exists() and copy != source
         settings = backgrounds.settings
         settings.set_value("slideshow", True)
         old_uri = settings.picture_uri()
-        window.confirm = lambda _message: False
-        window.background_apply.clicked()
+
+        def respond(response):
+            windows = Gtk.Window.get_toplevels()
+            dialogs = [windows.get_item(i) for i in range(windows.get_n_items())
+                       if isinstance(windows.get_item(i), Gtk.MessageDialog)
+                       and windows.get_item(i).get_transient_for() == window]
+            assert len(dialogs) == 1
+            dialogs[0].emit("response", response)
+
+        window.background_apply.emit("clicked")
+        respond(Gtk.ResponseType.NO)
         assert settings.picture_uri() == old_uri and settings.slideshow_enabled()
-        window.confirm = lambda _message: True
-        window.background_apply.clicked()
+        window.background_apply.emit("clicked")
+        respond(Gtk.ResponseType.YES)
         assert settings.picture_uri() == Gio.File.new_for_path(str(copy)).get_uri()
         assert not settings.slideshow_enabled()
         window.reset_all(None)
         assert settings.picture_uri() == Gio.File.new_for_path(str(copy)).get_uri(), "panel reset changed wallpaper"
-        window.confirm = lambda _message: False
-        window.background_remove.clicked()
+        window.background_remove.emit("clicked")
+        respond(Gtk.ResponseType.NO)
         assert copy.exists() and settings.picture_uri() == Gio.File.new_for_path(str(copy)).get_uri()
-        window.confirm = lambda _message: True
-        window.background_remove.clicked()
+        window.background_remove.emit("clicked")
+        respond(Gtk.ResponseType.YES)
         assert not copy.exists() and source.exists()
         assert settings.picture_uri() == "" and settings.picture_options() == "none"
         assert len(backups) == 2
@@ -184,17 +214,22 @@ def main():
         assert "extern geändert" in window.status.get_text()
 
         window.panel_size.set_value(43)
-        assert window.on_close(None) is False
-        assert panels.current["2"] == 43, "closing lost a pending edit"
         window.radius.set_value(22)
-        closed = []
-        window.connect("destroy", lambda *_args: closed.append(True))
-        assert window.on_close(None) is True
+        window.close()
+        assert window.close_after_dock
         deadline = time.monotonic() + 2
-        while not closed and time.monotonic() < deadline:
+        while window in app.get_windows() and time.monotonic() < deadline:
             GLib.MainContext.default().iteration(False)
             time.sleep(.01)
-        assert closed and ("radius", "2", 22) in dock.calls
+        assert window not in app.get_windows() and ("radius", "2", 22) in dock.calls
+        assert panels.current["2"] == 43, "closing lost a pending edit"
+        assert not window.background_signal_ids
+
+        app.activate()
+        window = app.props.active_window
+        assert window is not None
+        window.close()
+        assert window not in app.get_windows() and not window.background_signal_ids
         print("GTK tabs, backgrounds, live updates, conflict-aware reset and close: OK")
 
 

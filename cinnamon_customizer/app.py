@@ -7,8 +7,8 @@ import sys
 import time
 
 import gi
-gi.require_version("Gtk", "3.0")
-gi.require_version("Gdk", "3.0")
+gi.require_version("Gtk", "4.0")
+gi.require_version("Gdk", "4.0")
 from gi.repository import Gdk, Gio, GLib, Gtk
 
 from .backend import PreviewManager
@@ -43,109 +43,113 @@ class Window(Gtk.ApplicationWindow):
         self.background_signal_ids = []
 
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        self.add(root)
+        self.set_child(root)
         self.notebook = Gtk.Notebook()
-        root.pack_start(self.notebook, True, True, 0)
+        self.notebook.set_vexpand(True)
+        root.append(self.notebook)
         scroll = Gtk.ScrolledWindow()
         scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         self.notebook.append_page(scroll, Gtk.Label(label="Panel&Dock"))
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14, margin=20)
-        scroll.add(box)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14,
+                      margin_start=20, margin_end=20, margin_top=20, margin_bottom=20)
+        scroll.set_child(box)
         self.theme_label = Gtk.Label(xalign=0)
-        box.pack_start(self.theme_label, False, False, 0)
-        box.pack_start(Gtk.Label(
+        box.append(self.theme_label)
+        box.append(Gtk.Label(
             label="Änderungen werden automatisch angewendet. Farbe und Deckkraft gelten für alle Panels.",
             xalign=0, wrap=True,
-        ), False, False, 0)
+        ))
 
         color_row = Gtk.Box(spacing=12)
-        color_row.pack_start(Gtk.Label(label="Panel-Farbe", xalign=0), True, True, 0)
+        color_label = Gtk.Label(label="Panel-Farbe", xalign=0, hexpand=True)
+        color_row.append(color_label)
         self.color = Gtk.ColorButton()
         self.color.set_use_alpha(False)
         self.color.connect("color-set", self.schedule_theme)
-        color_row.pack_end(self.color, False, False, 0)
-        box.pack_start(color_row, False, False, 0)
-        box.pack_start(Gtk.Label(label="Hintergrund-Deckkraft (%)", xalign=0), False, False, 0)
+        color_row.append(self.color)
+        box.append(color_row)
+        box.append(Gtk.Label(label="Hintergrund-Deckkraft (%)", xalign=0))
         self.opacity = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 1)
         self.opacity.set_digits(0)
         self.opacity.connect("value-changed", self.schedule_theme)
-        box.pack_start(self.opacity, False, False, 0)
+        box.append(self.opacity)
 
         frame = Gtk.Frame(label="Ausgewähltes Panel")
-        panel_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin=12)
-        frame.add(panel_box)
-        box.pack_start(frame, False, False, 0)
+        panel_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10,
+                            margin_start=12, margin_end=12, margin_top=12, margin_bottom=12)
+        frame.set_child(panel_box)
+        box.append(frame)
         self.panel_selector = Gtk.ComboBoxText()
         self.panel_selector.connect("changed", self.update_selected_panel)
-        panel_box.pack_start(self.panel_selector, False, False, 0)
+        panel_box.append(self.panel_selector)
         self.panel_size_label = Gtk.Label(xalign=0)
-        panel_box.pack_start(self.panel_size_label, False, False, 0)
+        panel_box.append(self.panel_size_label)
         self.panel_size = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 20, 60, 1)
         self.panel_size.set_digits(0)
         self.panel_size.connect("value-changed", self.schedule_panel_size)
-        panel_box.pack_start(self.panel_size, False, False, 0)
+        panel_box.append(self.panel_size)
 
         self.radius_label = Gtk.Label(label="Eckenrundung (logische Pixel)", xalign=0)
-        panel_box.pack_start(self.radius_label, False, False, 0)
+        panel_box.append(self.radius_label)
         self.radius = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 50, 1)
         self.radius.set_digits(0)
         self.radius.connect("value-changed", self.schedule_radius)
-        panel_box.pack_start(self.radius, False, False, 0)
+        panel_box.append(self.radius)
 
-        panel_box.pack_start(Gtk.Label(label="Dock-Länge (% der Bildschirmkante)", xalign=0), False, False, 0)
+        panel_box.append(Gtk.Label(label="Dock-Länge (% der Bildschirmkante)", xalign=0))
         self.dock_length = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 25, 100, 1)
         self.dock_length.set_digits(0)
         self.dock_length.connect("value-changed", self.schedule_dock)
-        panel_box.pack_start(self.dock_length, False, False, 0)
-        panel_box.pack_start(Gtk.Label(label="Abstand zur Bildschirmkante (logische Pixel)", xalign=0), False, False, 0)
+        panel_box.append(self.dock_length)
+        panel_box.append(Gtk.Label(label="Abstand zur Bildschirmkante (logische Pixel)", xalign=0))
         self.dock_gap = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 1)
         self.dock_gap.set_digits(0)
         self.dock_gap.connect("value-changed", self.schedule_dock)
-        panel_box.pack_start(self.dock_gap, False, False, 0)
+        panel_box.append(self.dock_gap)
         self.dock_reserve = Gtk.CheckButton(label="Platz für maximierte Fenster freihalten")
         self.dock_reserve.connect("toggled", self.schedule_dock)
-        panel_box.pack_start(self.dock_reserve, False, False, 0)
+        panel_box.append(self.dock_reserve)
 
         reset = Gtk.Button(label="Panel- und Dock-Änderungen zurücksetzen")
         reset.connect("clicked", self.reset_all)
-        box.pack_start(reset, False, False, 0)
+        box.append(reset)
 
         background_scroll = Gtk.ScrolledWindow()
         background_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         self.notebook.append_page(background_scroll, Gtk.Label(label="Desktop Hintergrund"))
-        background_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin=20)
-        background_scroll.add(background_box)
-        background_box.pack_start(Gtk.Label(label="Aktueller Hintergrund", xalign=0), False, False, 0)
+        background_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12,
+                                 margin_start=20, margin_end=20, margin_top=20, margin_bottom=20)
+        background_scroll.set_child(background_box)
+        background_box.append(Gtk.Label(label="Aktueller Hintergrund", xalign=0))
         self.background_current = Gtk.Label(xalign=0, wrap=True)
-        background_box.pack_start(self.background_current, False, False, 0)
+        background_box.append(self.background_current)
         self.background_preview = Gtk.Image()
         self.background_preview.set_halign(Gtk.Align.START)
-        background_box.pack_start(self.background_preview, False, False, 0)
-        background_box.pack_start(Gtk.Label(
+        background_box.append(self.background_preview)
+        background_box.append(Gtk.Label(
             label="Eigene Bilder (Kopien; Originaldateien bleiben erhalten)", xalign=0, wrap=True
-        ), False, False, 0)
+        ))
         self.background_list = Gtk.ListBox()
         self.background_list.set_selection_mode(Gtk.SelectionMode.SINGLE)
         self.background_list.connect("row-selected", self.update_background_buttons)
         self.background_list.connect("row-activated", self.apply_background)
-        background_box.pack_start(self.background_list, False, False, 0)
         background_buttons = Gtk.Box(spacing=8)
-        background_box.pack_start(background_buttons, False, False, 0)
+        background_box.append(background_buttons)
         self.background_add = Gtk.Button(label="Bild hinzufügen")
         self.background_add.connect("clicked", self.add_background)
-        background_buttons.pack_start(self.background_add, False, False, 0)
+        background_buttons.append(self.background_add)
         self.background_apply = Gtk.Button(label="Als Hintergrund verwenden")
         self.background_apply.connect("clicked", self.apply_background)
-        background_buttons.pack_start(self.background_apply, False, False, 0)
+        background_buttons.append(self.background_apply)
         self.background_remove = Gtk.Button(label="Entfernen")
         self.background_remove.connect("clicked", self.remove_background)
-        background_buttons.pack_start(self.background_remove, False, False, 0)
-        background_box.reorder_child(background_buttons, 4)
+        background_buttons.append(self.background_remove)
+        background_box.append(self.background_list)
         self.status = Gtk.Label(xalign=0, wrap=True)
         self.status.set_margin_start(20)
         self.status.set_margin_end(20)
         self.status.set_margin_bottom(12)
-        root.pack_start(self.status, False, False, 0)
+        root.append(self.status)
         try:
             background_settings = BackgroundSettings()
             self.background_manager = BackgroundManager(background_settings, data_home, self.manager.backup)
@@ -169,7 +173,7 @@ class Window(Gtk.ApplicationWindow):
         self.load_theme_controls()
         self.update_panels()
         self.loading = False
-        self.connect("delete-event", self.on_close)
+        self.connect("close-request", self.on_close)
         self.connect("destroy", self.cancel_all)
         self.connect("destroy", self.disconnect_background)
 
@@ -200,25 +204,25 @@ class Window(Gtk.ApplicationWindow):
             self.background_current.set_text((path or uri) + slideshow + f"\nVorschau nicht verfügbar: {error}")
 
     def refresh_backgrounds(self, selected=None):
-        for row in self.background_list.get_children():
+        while row := self.background_list.get_first_child():
             self.background_list.remove(row)
         selected_row = None
         for path in self.background_manager.images():
             row = Gtk.ListBoxRow()
             row.image_path = path
-            content = Gtk.Box(spacing=12, margin=6)
+            content = Gtk.Box(spacing=12, margin_start=6, margin_end=6, margin_top=6, margin_bottom=6)
             try:
                 image = Gtk.Image.new_from_pixbuf(image_preview(path))
             except GLib.Error as error:
-                image = Gtk.Image.new_from_icon_name("image-missing", Gtk.IconSize.DIALOG)
+                image = Gtk.Image.new_from_icon_name("image-missing")
+                image.set_icon_size(Gtk.IconSize.LARGE)
                 self.show_error(f"Bildvorschau nicht verfügbar ({path.name[33:]}): {error}")
-            content.pack_start(image, False, False, 0)
-            content.pack_start(Gtk.Label(label=path.name[33:], xalign=0, wrap=True), True, True, 0)
-            row.add(content)
-            self.background_list.add(row)
+            content.append(image)
+            content.append(Gtk.Label(label=path.name[33:], xalign=0, wrap=True, hexpand=True))
+            row.set_child(content)
+            self.background_list.append(row)
             if path == selected:
                 selected_row = row
-        self.background_list.show_all()
         if selected_row:
             self.background_list.select_row(selected_row)
         self.update_background_buttons()
@@ -228,51 +232,69 @@ class Window(Gtk.ApplicationWindow):
         self.background_apply.set_sensitive(selected)
         self.background_remove.set_sensitive(selected)
 
-    def confirm(self, message):
+    def confirm(self, message, callback):
         dialog = Gtk.MessageDialog(
-            transient_for=self, modal=True, message_type=Gtk.MessageType.QUESTION,
+            transient_for=self, modal=True, destroy_with_parent=True, message_type=Gtk.MessageType.QUESTION,
             buttons=Gtk.ButtonsType.YES_NO, text=message,
         )
-        try:
-            return dialog.run() == Gtk.ResponseType.YES
-        finally:
+        def response(dialog, response_id):
             dialog.destroy()
+            callback(response_id == Gtk.ResponseType.YES)
+
+        dialog.connect("response", response)
+        dialog.present()
 
     def add_background(self, *_args):
-        dialog = Gtk.FileChooserDialog(
+        dialog = Gtk.FileChooserNative(
             title="Bild hinzufügen", transient_for=self, action=Gtk.FileChooserAction.OPEN,
+            accept_label="Hinzufügen", cancel_label="Abbrechen",
         )
-        dialog.add_buttons("Abbrechen", Gtk.ResponseType.CANCEL, "Hinzufügen", Gtk.ResponseType.ACCEPT)
         image_filter = Gtk.FileFilter()
         image_filter.set_name("Bilder")
         image_filter.add_pixbuf_formats()
         dialog.add_filter(image_filter)
-        try:
-            if dialog.run() != Gtk.ResponseType.ACCEPT:
-                return
-            path = dialog.get_filename()
-            if path is None:
-                raise ValueError("Bitte eine lokale Bilddatei auswählen.")
-            self.error_text = None
-            added = self.background_manager.add(path)
-            self.refresh_backgrounds(added)
-            self.show_status("Bildkopie hinzugefügt.")
-        except ERRORS as error:
-            self.show_error(f"Fehler: {error}")
-        finally:
-            dialog.destroy()
+        def response(dialog, response_id):
+            try:
+                if response_id != Gtk.ResponseType.ACCEPT:
+                    return
+                file = dialog.get_file()
+                path = file.get_path() if file is not None else None
+                if path is None:
+                    raise ValueError("Bitte eine lokale Bilddatei auswählen.")
+                self.error_text = None
+                added = self.background_manager.add(path)
+                self.refresh_backgrounds(added)
+                self.show_status("Bildkopie hinzugefügt.")
+            except ERRORS as error:
+                self.show_error(f"Fehler: {error}")
+            finally:
+                dialog.destroy()
+
+        dialog.connect("response", response)
+        dialog.show()
 
     def apply_background(self, *_args):
         row = self.background_list.get_selected_row()
         if row is None:
             return
+        path = row.image_path
+
+        def apply(confirmed):
+            if not confirmed:
+                return
+            try:
+                self.error_text = None
+                self.background_manager.apply(path, stop_slideshow=stop)
+                self.show_status("Hintergrundbild angewendet.")
+            except ERRORS as error:
+                self.show_error(f"Fehler: {error}")
+
         try:
             stop = self.background_manager.settings.slideshow_enabled()
-            if stop and not self.confirm("Die Diashow ist aktiv. Soll sie für dieses Hintergrundbild beendet werden?"):
-                return
-            self.error_text = None
-            self.background_manager.apply(row.image_path, stop_slideshow=stop)
-            self.show_status("Hintergrundbild angewendet.")
+            if stop:
+                self.confirm("Die Diashow ist aktiv. Soll sie für dieses Hintergrundbild beendet werden?", apply)
+            else:
+                apply(True)
         except ERRORS as error:
             self.show_error(f"Fehler: {error}")
 
@@ -280,18 +302,26 @@ class Window(Gtk.ApplicationWindow):
         row = self.background_list.get_selected_row()
         if row is None:
             return
-        try:
-            active = self.background_manager.is_active(row.image_path)
-            message = (f"Die Bildkopie „{row.image_path.name[33:]}“ endgültig entfernen?"
-                       if not active else
-                       f"Die aktive Bildkopie „{row.image_path.name[33:]}“ entfernen und zu einem "
-                       "einfarbigen Hintergrund wechseln? Eine aktive Diashow wird beendet.")
-            if not self.confirm(message):
+        path = row.image_path
+
+        def remove(confirmed):
+            if not confirmed:
                 return
-            self.error_text = None
-            self.background_manager.remove(row.image_path, clear_active=active)
-            self.refresh_backgrounds()
-            self.show_status("Bildkopie entfernt; die Originaldatei bleibt erhalten.")
+            try:
+                self.error_text = None
+                self.background_manager.remove(path, clear_active=active)
+                self.refresh_backgrounds()
+                self.show_status("Bildkopie entfernt; die Originaldatei bleibt erhalten.")
+            except ERRORS as error:
+                self.show_error(f"Fehler: {error}")
+
+        try:
+            active = self.background_manager.is_active(path)
+            message = (f"Die Bildkopie „{path.name[33:]}“ endgültig entfernen?"
+                       if not active else
+                       f"Die aktive Bildkopie „{path.name[33:]}“ entfernen und zu einem "
+                       "einfarbigen Hintergrund wechseln? Eine aktive Diashow wird beendet.")
+            self.confirm(message, remove)
         except ERRORS as error:
             self.show_error(f"Fehler: {error}")
 
@@ -484,7 +514,8 @@ class Window(Gtk.ApplicationWindow):
                         self.show_status(success)
                     self.dock_timer = None
                     if self.close_after_dock and self.error_text is None:
-                        self.close_after_dock = False
+                        self.cancel_all()
+                        self.disconnect_background()
                         self.destroy()
                     else:
                         self.close_after_dock = False
@@ -532,6 +563,8 @@ class Window(Gtk.ApplicationWindow):
         if self.dock_timer is not None:
             self.close_after_dock = True
             return True
+        self.cancel_all()
+        self.disconnect_background()
         return False
 
     def reset_all(self, _button):
@@ -578,7 +611,6 @@ class Application(Gtk.Application):
     def do_activate(self):
         try:
             window = self.props.active_window or Window(self)
-            window.show_all()
             window.present()
         except (OSError, ValueError, RuntimeError, GLib.Error) as error:
             print(f"Start fehlgeschlagen: {error}", file=sys.stderr)
