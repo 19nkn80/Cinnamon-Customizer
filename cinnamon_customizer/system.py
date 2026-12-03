@@ -100,6 +100,18 @@ class CinnamonSettings:
         if self.panel_settings.get_strv("panels-height") != sizes:
             raise RuntimeError("Die Cinnamon-Panelgröße wurde nicht gespeichert.")
 
+    def get_enabled_applets(self):
+        return self.panel_settings.get_strv("enabled-applets")
+
+    def set_enabled_applets(self, applets):
+        if not self.panel_settings.is_writable("enabled-applets"):
+            raise RuntimeError("Die Cinnamon-Applets sind nicht schreibbar.")
+        if not self.panel_settings.set_strv("enabled-applets", applets):
+            raise RuntimeError("Die Applet-Anordnung konnte nicht gesetzt werden.")
+        Gio.Settings.sync()
+        if self.panel_settings.get_strv("enabled-applets") != applets:
+            raise RuntimeError("Die Applet-Anordnung wurde nicht gespeichert.")
+
     def get_enabled_extensions(self):
         return self.panel_settings.get_strv("enabled-extensions")
 

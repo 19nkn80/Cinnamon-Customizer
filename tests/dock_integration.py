@@ -403,6 +403,67 @@ def main():
                 assert evaluate(style_code) == padded_style, "original padding was not restored"
                 evaluate("imports.ui.main.panelManager.getPanels().find(p => p && p.panelId === 1).actor.set_style('font-weight: normal; background-color: rgb(255, 0, 0);')")
 
+                zone_code = """(() => {
+                    let p = imports.ui.main.panelManager.getPanels().find(p => p && p.panelId === 1);
+                    let St = imports.gi.St;
+                    return Object.fromEntries([["left", p._leftBox], ["center", p._centerBox], ["right", p._rightBox]]
+                        .map(([name, box]) => {
+                            let node = box.get_theme_node();
+                            return [name, {left: node.get_padding(St.Side.LEFT), right: node.get_padding(St.Side.RIGHT),
+                                           spacing: node.lookup_length("spacing", false)[1] || 0,
+                                           style: box.get_style()}];
+                        }));
+                })()"""
+                before_zones = evaluate(zone_code)
+                gap_code = """(() => {
+                    let c = imports.ui.main.panelManager.getPanels().find(p => p && p.panelId === 1)
+                        ._leftBox.get_children().filter(a => a.visible);
+                    return c.length > 1 ? c[1].x - (c[0].x + c[0].width) : null;
+                })()"""
+                group_code = """(() => {
+                    let p = imports.ui.main.panelManager.getPanels().find(p => p && p.panelId === 1);
+                    let left = p._leftBox.get_children().filter(a => a.visible);
+                    let right = p._rightBox.get_children().filter(a => a.visible && a.width > 0);
+                    let apps = left.findIndex(a => a.get_style_class_name().includes('grouped-window-list'));
+                    return {menu: Math.round(left[0].x), apps: Math.round(left[apps].x - left[apps - 1].x - left[apps - 1].width),
+                            system: Math.round(right[0].x)};
+                })()"""
+                def settled(code):
+                    previous = None
+                    for _ in range(40):
+                        current = evaluate(code)
+                        if current == previous:
+                            return current
+                        previous = current
+                        time.sleep(.3)
+                    raise AssertionError(f"layout did not settle: {previous}")
+
+                before_groups = settled(group_code)
+                before_gap = settled(gap_code)
+                assert before_gap is not None, "left zone needs two applets"
+                revision = manager.apply_zones("1", {"left": {"inset": 30, "spacing": 12}, "center": {"inset": 20}})
+                result = wait_for(lambda: status(revision), "zone spacing status")
+                assert result["errors"] == {}, result
+                zones = evaluate(zone_code)
+                assert zones["left"]["left"] == 30 and zones["left"]["spacing"] == 12, zones
+                assert zones["center"]["left"] == 20 and zones["center"]["right"] == 20, zones
+                assert zones["right"] == before_zones["right"], "untouched zone changed"
+                assert zones["left"]["right"] == before_zones["left"]["right"], "zone changed on the wrong side"
+                wait_for(lambda: evaluate(gap_code) == 12, "applet spacing was not rendered")
+                revision = manager.reset("1")
+                wait_for(lambda: status(revision), "zone spacing reset")
+                assert evaluate(zone_code) == before_zones, "zone styles were not restored"
+                assert settled(group_code) == before_groups
+                revision = manager.apply_groups("1", {"menu": 10, "apps": 25, "system": 15})
+                result = wait_for(lambda: status(revision), "group spacing status")
+                assert result["errors"] == {}, result
+                wait_for(lambda: evaluate(group_code) == {
+                    "menu": before_groups["menu"] + 10, "apps": before_groups["apps"] + 25,
+                    "system": before_groups["system"] + 15}, "group spacing was not rendered")
+                revision = manager.reset("1")
+                wait_for(lambda: status(revision), "group spacing reset")
+                wait_for(lambda: evaluate(group_code) == before_groups, "group margins were not restored")
+
                 evaluate("global.settings.set_strv('panels-enabled', ['1:0:bottom','2:0:left'])")
                 wait_for(lambda: evaluate("imports.ui.main.panelManager.getPanels().some(p => p && p.panelId === 2)"),
                          "vertical panel")

@@ -16,7 +16,7 @@ from gi.repository import Gdk, Gio, GLib, Gtk
 from .backend import PreviewManager
 from .background import BackgroundManager, image_preview
 from .dock import DockManager
-from .panels import PanelSizeManager
+from .panels import AppletZoneManager, PanelSizeManager
 from .system import BackgroundSettings, CinnamonSettings, reload_theme
 
 
@@ -33,8 +33,10 @@ class Window(Gtk.ApplicationWindow):
         data_home = os.environ.get("XDG_DATA_HOME") or str(home / ".local/share")
         data_dirs = (os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share").split(":")
         state_home = os.environ.get("XDG_STATE_HOME") or str(home / ".local/state")
+        self.last_folder_file = Path(data_home) / "cinnamon-customizer" / "last-folder"
         self.manager = PreviewManager(self.settings, reload_theme, home, data_home, data_dirs, state_home)
         self.panel_manager = PanelSizeManager(self.settings, self.manager.state_dir, self.manager.backup)
+        self.applet_manager = AppletZoneManager(self.settings, self.manager.state_dir, self.manager.backup)
         self.dock_manager = DockManager(self.settings, self.panel_manager, data_home,
                                         self.manager.state_dir, self.manager.backup)
         self.loading = True
@@ -125,7 +127,49 @@ class Window(Gtk.ApplicationWindow):
         self.dock_gap.set_draw_value(True)
         self.dock_gap.connect("value-changed", self.schedule_dock)
         panel_box.append(self.dock_gap)
-        for scale in (self.opacity, self.panel_size, self.radius, self.dock_length, self.dock_gap):
+        panel_box.append(Gtk.Label(label="Applet-Ausrichtung (alle Applets dieses Panels)", xalign=0))
+        zone_row = Gtk.Box(spacing=8, homogeneous=True)
+        self.zone_buttons = {}
+        for zone, label in (("left", "Linksbündig"), ("center", "Mittig"), ("right", "Rechtsbündig")):
+            button = Gtk.ToggleButton(label=label)
+            button.connect("clicked", self.align_applets, zone)
+            self.zone_buttons[zone] = button
+            zone_row.append(button)
+        default_button = Gtk.Button(label="Standard")
+        default_button.connect("clicked", self.reset_applets)
+        zone_row.append(default_button)
+        panel_box.append(zone_row)
+        zone_frame = Gtk.Expander(label="Abstände der Gruppen")
+        zone_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin_top=6)
+        zone_frame.set_child(zone_box)
+        panel_box.append(zone_frame)
+        zone_box.append(Gtk.Label(
+            label="Menü | Fensterliste/Starter | Systembereich (Netzwerk, Lautstärke, Uhr …) verschieben. "
+                  "Unveränderte Werte bleiben beim Theme-Standard.",
+            xalign=0, wrap=True))
+        self.group_scales = {}
+        self.zone_scales = {}
+        for group, text, upper in (
+                ("menu", "Menü: Abstand zum Rand", 200),
+                ("apps", "Fensterliste/Starter: Abstand davor", 200),
+                ("system", "Systembereich: Abstand davor", 200),
+                ("buttons", "Abstand zwischen den Fenster-Buttons", 40)):
+            zone_box.append(Gtk.Label(label=f"{text} (logische Pixel)", xalign=0))
+            scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, upper, 1)
+            scale.set_digits(0)
+            scale.set_draw_value(True)
+            scale.connect("value-changed", self.schedule_groups, group)
+            zone_box.append(scale)
+            self.group_scales[group] = scale
+        zone_box.append(Gtk.Label(label="Abstand zwischen den Symbolen (logische Pixel)", xalign=0))
+        scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 40, 1)
+        scale.set_digits(0)
+        scale.set_draw_value(True)
+        scale.connect("value-changed", self.schedule_zones)
+        zone_box.append(scale)
+        self.zone_scales[("all", "spacing")] = scale
+        for scale in (self.opacity, self.panel_size, self.radius, self.dock_length, self.dock_gap,
+                      *self.zone_scales.values(), *self.group_scales.values()):
             controllers = scale.observe_controllers()
             for index in range(controllers.get_n_items()):
                 controller = controllers.get_item(index)
@@ -141,37 +185,52 @@ class Window(Gtk.ApplicationWindow):
         reset.connect("clicked", self.reset_all)
         box.append(reset)
 
-        background_scroll = Gtk.ScrolledWindow()
-        background_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        self.notebook.append_page(background_scroll, Gtk.Label(label="Desktop Hintergrund"))
         background_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12,
                                  margin_start=20, margin_end=20, margin_top=20, margin_bottom=20)
-        background_scroll.set_child(background_box)
-        background_box.append(Gtk.Label(label="Aktueller Hintergrund", xalign=0))
+        self.notebook.append_page(background_box, Gtk.Label(label="Desktop Hintergrund"))
+        title = Gtk.Label(label="Aktueller Hintergrund", xalign=0)
+        title.add_css_class("heading")
+        background_box.append(title)
         self.background_current = Gtk.Label(xalign=0, wrap=True)
         background_box.append(self.background_current)
         self.background_preview = Gtk.Image()
+        self.background_preview.set_pixel_size(200)
+        self.background_preview.set_size_request(400, 200)
         self.background_preview.set_halign(Gtk.Align.START)
         background_box.append(self.background_preview)
-        background_box.append(Gtk.Label(
-            label="Eigene Bilder (Kopien; Originaldateien bleiben erhalten)", xalign=0, wrap=True
-        ))
+        title = Gtk.Label(label="Ausgewähltes Bild", xalign=0)
+        title.add_css_class("heading")
+        background_box.append(title)
+        self.selected_preview = Gtk.Image()
+        self.selected_preview.set_pixel_size(200)
+        self.selected_preview.set_size_request(400, 200)
+        self.selected_preview.set_halign(Gtk.Align.START)
+        background_box.append(self.selected_preview)
+        title = Gtk.Label(label="Eigene Bilder (Kopien; Originaldateien bleiben erhalten)", xalign=0, wrap=True)
+        title.add_css_class("heading")
+        background_box.append(title)
         self.background_list = Gtk.ListBox()
         self.background_list.set_selection_mode(Gtk.SelectionMode.SINGLE)
+        self.background_list.add_css_class("boxed-list")
         self.background_list.connect("row-selected", self.update_background_buttons)
-        self.background_list.connect("row-activated", self.apply_background)
+        list_scroll = Gtk.ScrolledWindow(vexpand=True, min_content_height=120)
+        list_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        list_scroll.set_child(self.background_list)
+        background_box.append(list_scroll)
         background_buttons = Gtk.Box(spacing=8)
         background_box.append(background_buttons)
-        self.background_add = Gtk.Button(label="Bild hinzufügen")
+        self.background_add = Gtk.Button(label="Bilder hinzufügen")
         self.background_add.connect("clicked", self.add_background)
         background_buttons.append(self.background_add)
+        self.background_add_folder = Gtk.Button(label="Ordner hinzufügen")
+        self.background_add_folder.connect("clicked", self.add_background_folder)
+        background_buttons.append(self.background_add_folder)
         self.background_apply = Gtk.Button(label="Als Hintergrund verwenden")
         self.background_apply.connect("clicked", self.apply_background)
         background_buttons.append(self.background_apply)
         self.background_remove = Gtk.Button(label="Entfernen")
         self.background_remove.connect("clicked", self.remove_background)
         background_buttons.append(self.background_remove)
-        background_box.append(self.background_list)
         self.status = Gtk.Label(xalign=0, wrap=True)
         self.status.set_margin_start(20)
         self.status.set_margin_end(20)
@@ -189,6 +248,7 @@ class Window(Gtk.ApplicationWindow):
             self.refresh_current_background()
         except ERRORS as error:
             self.background_add.set_sensitive(False)
+            self.background_add_folder.set_sensitive(False)
             self.background_apply.set_sensitive(False)
             self.background_remove.set_sensitive(False)
             self.background_current.set_text("Hintergrundverwaltung nicht verfügbar.")
@@ -279,6 +339,13 @@ class Window(Gtk.ApplicationWindow):
     def update_background_buttons(self, *_args):
         selected = self.background_manager is not None and self.background_list.get_selected_row() is not None
         self.background_apply.set_sensitive(selected)
+        self.selected_preview.clear()
+        if selected:
+            try:
+                self.selected_preview.set_from_pixbuf(
+                    image_preview(self.background_list.get_selected_row().image_path, 400, 200))
+            except GLib.Error:
+                pass
         self.background_remove.set_sensitive(selected)
 
     def confirm(self, message, callback):
@@ -293,34 +360,86 @@ class Window(Gtk.ApplicationWindow):
         dialog.connect("response", response)
         dialog.present()
 
-    def add_background(self, *_args):
-        dialog = Gtk.FileChooserNative(
-            title="Bild hinzufügen", transient_for=self, action=Gtk.FileChooserAction.OPEN,
-            accept_label="Hinzufügen", cancel_label="Abbrechen",
-        )
+    def remember_folder(self, folder):
+        try:
+            self.last_folder_file.parent.mkdir(parents=True, exist_ok=True)
+            self.last_folder_file.write_text(str(folder))
+        except OSError:
+            pass
+
+    def background_dialog(self, title, label):
+        dialog = Gtk.FileDialog(title=title, accept_label=label)
         image_filter = Gtk.FileFilter()
         image_filter.set_name("Bilder")
         image_filter.add_pixbuf_formats()
-        dialog.add_filter(image_filter)
-        def response(dialog, response_id):
+        filters = Gio.ListStore.new(Gtk.FileFilter)
+        filters.append(image_filter)
+        dialog.set_filters(filters)
+        dialog.set_default_filter(image_filter)
+        try:
+            folder = Path(self.last_folder_file.read_text().strip())
+            if folder.is_dir():
+                dialog.set_initial_folder(Gio.File.new_for_path(str(folder)))
+        except OSError:
+            pass
+        return dialog
+
+    def add_background_paths(self, paths, folder):
+        self.error_text = None
+        self.remember_folder(folder)
+        added, failed = [], []
+        for path in paths:
             try:
-                if response_id != Gtk.ResponseType.ACCEPT:
-                    return
-                file = dialog.get_file()
-                path = file.get_path() if file is not None else None
-                if path is None:
-                    raise ValueError("Bitte eine lokale Bilddatei auswählen.")
-                self.error_text = None
-                added = self.background_manager.add(path)
-                self.refresh_backgrounds(added)
-                self.show_status("Bildkopie hinzugefügt.")
+                added.append(self.background_manager.add(path))
+            except (*ERRORS, GLib.Error) as error:
+                failed.append(f"{Path(path).name}: {getattr(error, 'message', error)}")
+        if added:
+            self.refresh_backgrounds(added[-1])
+        if failed and not added:
+            self.show_error("Fehler: " + failed[0])
+        elif failed:
+            self.show_status(f"{len(added)} Bilder hinzugefügt, {len(failed)} übersprungen.")
+        elif added:
+            self.show_status("Bildkopie hinzugefügt." if len(added) == 1 else f"{len(added)} Bildkopien hinzugefügt.")
+        else:
+            self.show_status("Keine Bilder gefunden.")
+
+    def add_background(self, *_args):
+        dialog = self.background_dialog("Bilder hinzufügen", "Hinzufügen")
+
+        def response(dialog, result):
+            try:
+                files = list(dialog.open_multiple_finish(result))
+                paths = [f.get_path() for f in files if f.get_path()]
+                if not paths:
+                    raise ValueError("Bitte lokale Bilddateien auswählen.")
+                self.add_background_paths(paths, Path(paths[0]).parent)
+            except GLib.Error as error:
+                if not error.matches(Gtk.dialog_error_quark(), Gtk.DialogError.DISMISSED):
+                    self.show_error(f"Fehler: {error.message}")
             except ERRORS as error:
                 self.show_error(f"Fehler: {error}")
-            finally:
-                dialog.destroy()
 
-        dialog.connect("response", response)
-        dialog.show()
+        dialog.open_multiple(self, None, response)
+
+    def add_background_folder(self, *_args):
+        dialog = self.background_dialog("Ordner hinzufügen", "Ordner wählen")
+
+        def response(dialog, result):
+            try:
+                folder = dialog.select_folder_finish(result).get_path()
+                if folder is None:
+                    raise ValueError("Bitte einen lokalen Ordner auswählen.")
+                folder = Path(folder)
+                paths = sorted(p for p in folder.iterdir() if p.is_file())
+                self.add_background_paths(paths, folder)
+            except GLib.Error as error:
+                if not error.matches(Gtk.dialog_error_quark(), Gtk.DialogError.DISMISSED):
+                    self.show_error(f"Fehler: {error.message}")
+            except (*ERRORS, OSError) as error:
+                self.show_error(f"Fehler: {error}")
+
+        dialog.select_folder(self, None, response)
 
     def apply_background(self, *_args):
         row = self.background_list.get_selected_row()
@@ -425,7 +544,8 @@ class Window(Gtk.ApplicationWindow):
         try:
             panel_id = self.panel_selector.get_active_id()
             enabled = panel_id is not None
-            for widget in (self.panel_size, self.radius, self.dock_length, self.dock_gap, self.dock_reserve):
+            for widget in (self.panel_size, self.radius, self.dock_length, self.dock_gap, self.dock_reserve,
+                           *self.zone_scales.values(), *self.group_scales.values()):
                 widget.set_sensitive(enabled)
             if not enabled:
                 self.panel_size_label.set_text("Kein Panel ausgewählt.")
@@ -448,12 +568,55 @@ class Window(Gtk.ApplicationWindow):
             self.dock_length.set_value(length)
             self.dock_gap.set_value(gap)
             self.dock_reserve.set_active(reserve)
+            zones = self.pending_value(("zones", panel_id)) or options.get("zones", {})
+            self.zone_scales[("all", "spacing")].set_value(
+                max((values.get("spacing", 0) for values in zones.values()), default=0))
+            groups = self.pending_value(("groups", panel_id)) or options.get("groups", {})
+            for group, scale in self.group_scales.items():
+                scale.set_value(groups.get(group, 6 if group == "buttons" else 0))
         except ERRORS as error:
             self.show_error(f"Fehler: {error}")
-            for widget in (self.panel_size, self.radius, self.dock_length, self.dock_gap, self.dock_reserve):
+            for widget in (self.panel_size, self.radius, self.dock_length, self.dock_gap, self.dock_reserve,
+                           *self.zone_scales.values(), *self.group_scales.values()):
                 widget.set_sensitive(False)
         finally:
             self.loading = previous_loading
+
+    def update_zone_buttons(self, panel_id):
+        try:
+            current = self.applet_manager.zone(panel_id)
+        except ERRORS as error:
+            current = None
+            self.show_error(f"Fehler: {error}")
+        previous_loading = self.loading
+        self.loading = True
+        for zone, button in self.zone_buttons.items():
+            button.set_active(zone == current)
+        self.loading = previous_loading
+
+    def align_applets(self, button, zone):
+        panel_id = self.panel_selector.get_active_id()
+        if self.loading or panel_id is None:
+            return
+        try:
+            self.error_text = None
+            self.applet_manager.apply(panel_id, zone)
+            self.show_status(f"Panel {panel_id}: Applets ausgerichtet.")
+        except ERRORS as error:
+            self.show_error(f"Fehler: {error}")
+        self.update_zone_buttons(panel_id)
+
+    def reset_applets(self, _button):
+        panel_id = self.panel_selector.get_active_id()
+        if self.loading or panel_id is None:
+            return
+        try:
+            self.error_text = None
+            self.applet_manager.reset(panel_id)
+            self.show_status(f"Panel {panel_id}: Applet-Anordnung auf Standard gesetzt.")
+        except ERRORS as error:
+            self.show_error(f"Fehler: {error}")
+        self.update_zone_buttons(panel_id)
 
     def update_current_size(self, *_args):
         panel_id = self.panel_selector.get_active_id()
@@ -465,6 +628,7 @@ class Window(Gtk.ApplicationWindow):
                 raise ValueError("Das ausgewählte Panel ist nicht mehr vorhanden.")
             dimension = "Höhe" if panels[panel_id][2] in ("top", "bottom") else "Breite"
             size = self.panel_manager.size(panel_id)
+            self.update_zone_buttons(panel_id)
             self.panel_size_label.set_text(f"Panel-{dimension} (aktuell: {size}; logische Pixel, Bereich: 20–60)")
             if self.pending_value(("size", panel_id)) is None:
                 previous_loading = self.loading
@@ -520,6 +684,8 @@ class Window(Gtk.ApplicationWindow):
                 options["thickness"] = value
             elif kind == "radius":
                 options["radius"] = value
+            elif kind in ("zones", "groups"):
+                options[kind] = copy.deepcopy(value)
             else:
                 options.update(zip(("length", "gap", "reserve"), value))
         self.preview_pending = True
@@ -610,6 +776,38 @@ class Window(Gtk.ApplicationWindow):
 
         self.queue(("radius", panel_id), lambda: self.dock_manager.apply_radius(panel_id, radius), radius,
                    f"Panel {panel_id}: Eckenrundung angewendet.", dock=True)
+
+    def schedule_zones(self, scale):
+        panel_id = self.panel_selector.get_active_id()
+        if self.loading or panel_id is None:
+            return
+        try:
+            zones = copy.deepcopy(self.pending_value(("zones", panel_id))
+                                  or self.dock_manager.config()["panels"].get(panel_id, {}).get("zones", {}))
+        except ERRORS as error:
+            self.show_error(f"Fehler: {error}")
+            return
+        spacing = round(scale.get_value())
+        for zone in ("left", "center", "right"):
+            zones.setdefault(zone, {})["spacing"] = spacing
+
+        self.queue(("zones", panel_id), lambda: self.dock_manager.apply_zones(panel_id, zones), zones,
+                   f"Panel {panel_id}: Symbolabstand angewendet.", dock=True)
+
+    def schedule_groups(self, scale, group):
+        panel_id = self.panel_selector.get_active_id()
+        if self.loading or panel_id is None:
+            return
+        try:
+            groups = dict(self.pending_value(("groups", panel_id))
+                          or self.dock_manager.config()["panels"].get(panel_id, {}).get("groups", {}))
+        except ERRORS as error:
+            self.show_error(f"Fehler: {error}")
+            return
+        groups[group] = round(scale.get_value())
+
+        self.queue(("groups", panel_id), lambda: self.dock_manager.apply_groups(panel_id, groups), groups,
+                   f"Panel {panel_id}: Gruppen-Abstände angewendet.", dock=True)
 
     def schedule_dock(self, *_args):
         panel_id = self.panel_selector.get_active_id()
@@ -743,6 +941,14 @@ class Window(Gtk.ApplicationWindow):
                     errors.append(f"Panel {panel_id}: {error}")
         except ERRORS as error:
             errors.append(f"Panelgrößen: {error}")
+        try:
+            for panel_id in list(self.applet_manager.state()):
+                try:
+                    self.applet_manager.reset(panel_id)
+                except ERRORS as error:
+                    errors.append(f"Applets Panel {panel_id}: {error}")
+        except ERRORS as error:
+            errors.append(f"Applet-Anordnung: {error}")
         try:
             if self.manager.state() is not None:
                 self.manager.reset()

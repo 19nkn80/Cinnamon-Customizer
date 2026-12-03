@@ -347,31 +347,48 @@ def main():
         backgrounds = window.background_manager
         backups = []
         backgrounds.backup = lambda: backups.append(True)
-        native_chooser = Gtk.FileChooserNative
-        dialogs = []
+        uri_before_add = backgrounds.settings.picture_uri()
+        outcomes = [GLib.Error.new_literal(Gtk.dialog_error_quark(), "dismissed", Gtk.DialogError.DISMISSED),
+                    [Gio.File.new_for_path(str(source))]]
+        opened = []
 
-        def create_chooser(*args, **kwargs):
-            dialog = native_chooser(*args, **kwargs)
-            dialogs.append(dialog)
-            return dialog
+        def fake_open(dialog, parent, cancellable, callback):
+            opened.append(dialog)
+            callback(dialog, outcomes[len(opened) - 1])
 
-        with patch("cinnamon_customizer.app.Gtk.FileChooserNative", side_effect=create_chooser):
+        def fake_finish(dialog, result):
+            if isinstance(result, GLib.Error):
+                raise result
+            return result
+
+        def fake_folder(dialog, parent, cancellable, callback):
+            callback(dialog, Gio.File.new_for_path(str(Path(home) / "pics")))
+
+        with patch.object(Gtk.FileDialog, "open_multiple", fake_open), \
+                patch.object(Gtk.FileDialog, "open_multiple_finish", fake_finish):
             window.background_add.emit("clicked")
-            assert dialogs[0].get_visible()
-            dialogs[0].emit("response", Gtk.ResponseType.CANCEL)
-            assert not dialogs[0].get_visible()
-            assert not backgrounds.images()
+            assert not backgrounds.images() and not window.error_text
             window.background_add.emit("clicked")
-            assert dialogs[1].set_file(Gio.File.new_for_path(str(source)))
-            deadline = time.monotonic() + 5
-            while dialogs[1].get_file() is None and time.monotonic() < deadline:
-                GLib.MainContext.default().iteration(False)
-                time.sleep(.01)
-            assert dialogs[1].get_file() is not None
-            dialogs[1].emit("response", Gtk.ResponseType.ACCEPT)
-            assert not dialogs[1].get_visible()
+            assert len(opened) == 2 and opened[1].get_filters().get_n_items() == 1
         copy = window.background_list.get_selected_row().image_path
         assert copy.exists() and copy != source
+        assert backgrounds.settings.picture_uri() == uri_before_add and not backups, "adding must not change the wallpaper"
+        window.background_list.emit("row-activated", window.background_list.get_selected_row())
+        assert not [w for w in Gtk.Window.get_toplevels() if isinstance(w, Gtk.MessageDialog)], "row click must not apply"
+        assert window.last_folder_file.read_text() == str(Path(home))
+        assert window.selected_preview.get_paintable() is not None
+        pics = Path(home) / "pics"
+        pics.mkdir()
+        for name in ("a.png", "b.png"):
+            (pics / name).write_bytes(source.read_bytes())
+        (pics / "note.txt").write_text("x")
+        with patch.object(Gtk.FileDialog, "select_folder", fake_folder), \
+                patch.object(Gtk.FileDialog, "select_folder_finish", fake_finish):
+            window.background_add_folder.emit("clicked")
+        assert len(backgrounds.images()) == 3 and "2 Bilder hinzugefügt, 1 übersprungen" in window.status.get_text()
+        assert window.last_folder_file.read_text() == str(pics)
+        window.refresh_backgrounds(copy)
+        assert window.background_list.get_selected_row().image_path == copy
         settings = backgrounds.settings
         settings.set_value("slideshow", True)
         old_uri = settings.picture_uri()

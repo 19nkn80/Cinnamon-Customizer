@@ -21,6 +21,11 @@ PREVIOUS_PADDING_EXTENSION_HASH = "ef9cab79f4ad2616c424737cc7876c30fe72f6e101615
 PREVIOUS_GTK_EXTENSION_HASH = "643bcedec1218e0b2ba14ac82632e1ddd26523680c6deaeae42df77fd2aa5e75"
 PREVIOUS_DIRECT_PREVIEW_EXTENSION_HASH = "7b442146cd38f9ff7b56afbdb08ce27e583f4a5e6019121d6a7e2a2aa76158a9"
 PREVIOUS_ANIMATED_PREVIEW_EXTENSION_HASH = "b5d3d72896acb91ced4e517cba5ff4d492a7edfb5e0f8f45b36d08ac26e2bcef"
+PREVIOUS_GEOMETRY_FIX_EXTENSION_HASH = "3c5ab7b8c9ad1f15adda77f5e36cd6762dc16e65e936d08d731cffc9f6ffff72"
+PREVIOUS_SYSTEM_GAP_EXTENSION_HASH = "0bebf6a13e8a336d3dbe9087e4796ad6768c5e71bd81595f28e073836cafd745"
+PREVIOUS_GROUPS_EXTENSION_HASH = "0b81e988909378b03dc7ec2c6450a25fbc9e2dd76c18016fe4b0d571013b68a4"
+PREVIOUS_ZONES_EXTENSION_HASH = "4d18cd71397dd8cf021664d1b21eeed414e66ab0ec9dba04d4c4b29f7466642b"
+ZONE_LIMITS = {"inset": (0, 200), "spacing": (0, 40)}
 PREVIEW_PATH = "/org/Cinnamon/Customizer"
 PREVIEW_INTERFACE = "io.github.CinnamonCustomizer"
 
@@ -53,7 +58,7 @@ class DockManager:
     @staticmethod
     def validate(value):
         if (not isinstance(value, dict) or not value
-                or set(value) - {"length", "gap", "reserve", "radius"}):
+                or set(value) - {"length", "gap", "reserve", "radius", "zones", "groups"}):
             raise ValueError("Ungültige Dock-Konfiguration.")
         geometry = {"length", "gap", "reserve"} & set(value)
         if geometry:
@@ -67,6 +72,19 @@ class DockManager:
                 raise ValueError("Ungültige Einstellung für den Fensterbereich.")
         if "radius" in value and (type(value["radius"]) is not int or not 0 <= value["radius"] <= 50):
             raise ValueError("Die Eckenrundung muss zwischen 0 und 50 liegen.")
+        if "zones" in value:
+            zones = value["zones"]
+            if (not isinstance(zones, dict) or not zones or set(zones) - {"left", "center", "right"}
+                    or not all(isinstance(item, dict) and item and set(item) <= set(ZONE_LIMITS)
+                               and all(type(number) is int and ZONE_LIMITS[key][0] <= number <= ZONE_LIMITS[key][1]
+                                       for key, number in item.items())
+                               for zone, item in zones.items())):
+                raise ValueError("Ungültige Zonen-Abstände.")
+        if "groups" in value:
+            groups = value["groups"]
+            if (not isinstance(groups, dict) or not groups or set(groups) - {"menu", "apps", "system", "buttons"}
+                    or not all(type(number) is int and 0 <= number <= 200 for number in groups.values())):
+                raise ValueError("Ungültige Gruppen-Abstände.")
 
     def install(self):
         if self.extension_dir.is_symlink():
@@ -88,7 +106,10 @@ class DockManager:
             if hashlib.sha256(old_script).hexdigest() not in {
                     PREVIOUS_EXTENSION_HASH, PREVIOUS_RADIUS_EXTENSION_HASH, PREVIOUS_PADDING_EXTENSION_HASH,
                     PREVIOUS_GTK_EXTENSION_HASH, PREVIOUS_DIRECT_PREVIEW_EXTENSION_HASH,
-                    PREVIOUS_ANIMATED_PREVIEW_EXTENSION_HASH}:
+                    PREVIOUS_ANIMATED_PREVIEW_EXTENSION_HASH, PREVIOUS_GEOMETRY_FIX_EXTENSION_HASH,
+                    PREVIOUS_ZONES_EXTENSION_HASH,
+                    PREVIOUS_GROUPS_EXTENSION_HASH,
+                    PREVIOUS_SYSTEM_GAP_EXTENSION_HASH}:
                 raise RuntimeError("Die installierte Dock-Erweiterung unterscheidet sich; sie wird nicht überschrieben.")
             atomic_write(self.extension_dir / "extension.js", new_script.decode("utf-8"))
             return old_script.decode("utf-8")
@@ -173,6 +194,12 @@ class DockManager:
 
     def apply_radius(self, panel_id, radius):
         return self.update(panel_id, {"radius": radius})
+
+    def apply_zones(self, panel_id, zones):
+        return self.update(panel_id, {"zones": zones})
+
+    def apply_groups(self, panel_id, groups):
+        return self.update(panel_id, {"groups": groups})
 
     def update(self, panel_id, changes):
         previous = self.config()

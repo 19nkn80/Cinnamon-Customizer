@@ -126,3 +126,41 @@ class PanelSizeTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AppletZoneTests(unittest.TestCase):
+    def test_align_and_reset_keep_other_panels_and_order(self):
+        from cinnamon_customizer.panels import AppletZoneManager, align_entries
+
+        class Settings(PanelSettings):
+            applets = [
+                "panel1:right:0:a@x:1", "panel2:left:0:z@x:9", "panel1:left:0:b@x:2",
+                "panel1:center:0:c@x:3", "panel1:right:1:d@x:4",
+            ]
+
+            def get_enabled_applets(self):
+                return list(self.applets)
+
+            def set_enabled_applets(self, applets):
+                self.applets = list(applets)
+
+        self.assertEqual(
+            align_entries(Settings.applets, "1", "center")[0], "panel1:center:2:a@x:1")
+        settings = Settings()
+        original = list(settings.applets)
+        with tempfile.TemporaryDirectory() as temp:
+            backups = []
+            manager = AppletZoneManager(settings, Path(temp), lambda: backups.append(True))
+            manager.apply("1", "right")
+            self.assertEqual(manager.zone("1"), "right")
+            self.assertEqual(settings.applets[1], original[1])
+            self.assertEqual([e.split(":")[3] for e in sorted(
+                (e for e in settings.applets if e.startswith("panel1")), key=lambda e: int(e.split(":")[2]))],
+                ["b@x", "c@x", "a@x", "d@x"])
+            settings.applets[0] = "panel1:left:9:a@x:1"
+            with self.assertRaises(RuntimeError):
+                manager.reset("1")
+            settings.applets[0] = manager.state()["1"]["last"][0]
+            manager.reset("1")
+            self.assertEqual(settings.applets, original)
+            self.assertEqual(manager.state(), {})

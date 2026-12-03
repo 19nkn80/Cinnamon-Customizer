@@ -3,12 +3,39 @@
 Eine GTK-4-Anwendung, mit der du Cinnamon-Panels und den Desktop-Hintergrund
 anpassen kannst.
 
+Aktuelle Version: **0.1**
+
 ## Funktionen
 
 - **Panel&Dock:** Farbe, Deckkraft, Größe, Rundung, Dock-Länge und Randabstand
   live anpassen. Optional bleibt Platz für maximierte Fenster frei.
 - **Desktop Hintergrund:** Bilder auswählen, hinzufügen und entfernen.
   Originaldateien bleiben erhalten; die Anwendung verwaltet eigene Kopien.
+
+## Neuerungen in 0.1
+
+- **GTK 4:** Die Oberfläche wurde auf GTK 4 umgestellt.
+- **Flüssigere Live-Vorschau:** Regler wirken direkt auf das Panel, ohne das
+  Theme neu zu laden; Übergänge sind animiert, gespeichert wird nach dem
+  Loslassen.
+- **Panel-Höhe/-Breite und Dock:** Größe, Eckenrundung, Dock-Länge,
+  Randabstand und Platz für maximierte Fenster.
+- **Applet-Ausrichtung:** Alle Applets eines Panels lassen sich links, mittig
+  oder rechts ausrichten. „Standard“ stellt die ursprüngliche Anordnung wieder
+  her.
+- **Abstände der Gruppen:** Menü, Fensterliste/Starter und Systembereich
+  (Netzwerk, Lautstärke, Uhr …) erhalten je einen einstellbaren Abstand.
+- **Symbolabstand:** Ein Regler für den Abstand zwischen den Symbolen.
+- **Fenster-Buttons:** Ein Regler für den Abstand zwischen den Buttons der
+  Fensterliste.
+- **Hintergrund-Tab:** Neu gestaltet, mit Vorschau des Bildes im Programm und
+  des ausgewählten Bildes. Ein Klick wählt nur aus; gesetzt wird das Bild erst
+  mit „Als Desktop-Hintergrund verwenden“.
+- **Bilder hinzufügen:** Mehrere Dateien oder ganze Ordner (nicht rekursiv)
+  gleichzeitig; Nicht-Bilder werden übersprungen. Der zuletzt verwendete
+  Ordner wird gemerkt.
+- **Stabilität:** Absturz beim Öffnen des Dateidialogs behoben; zuverlässigeres
+  Aktualisieren der Panel-Erweiterung.
 
 Beim Ziehen ändert die Cinnamon-Erweiterung das Panel direkt, ohne das Theme
 ständig neu zu laden. Kurze native Übergänge verbinden die Vorschauwerte.

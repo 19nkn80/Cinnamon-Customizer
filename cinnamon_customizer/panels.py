@@ -112,3 +112,92 @@ class PanelSizeManager:
             self.settings.set_panel_sizes(replace_size(entries, panel_id, record["original"]))
         del state[panel_id]
         self.save_state(state)
+
+
+ZONES = ("left", "center", "right")
+APPLET_ENTRY = re.compile(r"(panel[0-9]+):(left|center|right):([0-9]+):(.+)")
+
+
+def align_entries(entries, panel_id, zone):
+    """Move every applet of one panel into a zone, keeping their visual order."""
+    if zone not in ZONES:
+        raise ValueError("Unbekannte Zone.")
+    prefix = f"panel{panel_id}"
+    own = []
+    for index, entry in enumerate(entries):
+        match = APPLET_ENTRY.fullmatch(entry)
+        if match and match[1] == prefix:
+            own.append((ZONES.index(match[2]), int(match[3]), index, match[4]))
+    own.sort()
+    result = list(entries)
+    for order, (_zone, _old, index, rest) in enumerate(own):
+        result[index] = f"{prefix}:{zone}:{order}:{rest}"
+    return result
+
+
+def panel_entries(entries, panel_id):
+    prefix = f"panel{panel_id}:"
+    return [entry for entry in entries if entry.startswith(prefix)]
+
+
+class AppletZoneManager:
+    def __init__(self, settings, state_dir, backup):
+        self.settings = settings
+        self.state_file = state_dir / "applet-zones.json"
+        self.backup = backup
+
+    def state(self):
+        if not self.state_file.exists():
+            return {}
+        with self.state_file.open(encoding="utf-8") as file:
+            state = json.load(file)
+        if not isinstance(state, dict) or not all(
+                isinstance(key, str) and re.fullmatch(r"[0-9]+", key) and isinstance(value, dict)
+                and set(value) == {"original", "last"}
+                and all(isinstance(v, list) and all(isinstance(e, str) for e in v) for v in value.values())
+                for key, value in state.items()):
+            raise ValueError("Die Applet-Wiederherstellungsdaten sind beschädigt.")
+        return state
+
+    def zone(self, panel_id):
+        """Zone shared by all applets of the panel, or None if mixed or empty."""
+        zones = {APPLET_ENTRY.fullmatch(e)[2] for e in panel_entries(self.settings.get_enabled_applets(), panel_id)
+                 if APPLET_ENTRY.fullmatch(e)}
+        return zones.pop() if len(zones) == 1 else None
+
+    def apply(self, panel_id, zone):
+        if panel_id not in {panel[0] for panel in parse_panels(self.settings.get_panels())}:
+            raise ValueError("Das ausgewählte Panel ist nicht mehr vorhanden.")
+        entries = self.settings.get_enabled_applets()
+        current = panel_entries(entries, panel_id)
+        if not current:
+            raise ValueError("Dieses Panel enthält keine Applets.")
+        state = self.state()
+        record = state.get(panel_id)
+        if record and current != record["last"]:
+            raise RuntimeError("Die Applet-Anordnung wurde extern geändert und wird nicht überschrieben.")
+        updated = align_entries(entries, panel_id, zone)
+        if updated == entries:
+            return
+        self.backup()
+        if record is None:
+            record = state[panel_id] = {"original": current, "last": current}
+        record["last"] = panel_entries(updated, panel_id)
+        atomic_write(self.state_file, json.dumps(state))
+        self.settings.set_enabled_applets(updated)
+
+    def reset(self, panel_id):
+        state = self.state()
+        record = state.get(panel_id)
+        if record is None:
+            return
+        entries = self.settings.get_enabled_applets()
+        current = panel_entries(entries, panel_id)
+        if current != record["last"]:
+            raise RuntimeError("Die Applet-Anordnung wurde extern geändert und wird nicht überschrieben.")
+        original = iter(record["original"])
+        self.backup()
+        restored = [next(original) if entry in current else entry for entry in entries]
+        self.settings.set_enabled_applets(restored)
+        del state[panel_id]
+        atomic_write(self.state_file, json.dumps(state))

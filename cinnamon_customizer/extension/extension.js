@@ -6,6 +6,35 @@ const PopupMenu = imports.ui.popupMenu;
 const STATE_DIR = GLib.build_filenamev([GLib.get_user_state_dir(), "cinnamon-customizer"]);
 const CONFIG_PATH = GLib.build_filenamev([STATE_DIR, "dock-layout.json"]);
 const STATUS_PATH = GLib.build_filenamev([STATE_DIR, "dock-status.json"]);
+const ZONE_KEYS = {inset: [0, 200], spacing: [0, 40]};
+const GROUP_KEYS = ["menu", "apps", "system", "buttons"];
+const APP_CLASSES = ["grouped-window-list", "window-list", "panel-launchers"];
+
+function validGroups(groups) {
+    return groups && typeof groups === "object" && !Array.isArray(groups) && Object.keys(groups).length > 0 &&
+        Object.entries(groups).every(([key, value]) => GROUP_KEYS.includes(key) && Number.isInteger(value) &&
+            value >= 0 && value <= 200);
+}
+
+function appletGroup(actor) {
+    let classes = (actor.get_style_class_name() || "").split(" ");
+    if (classes.includes("applet-separator"))
+        return null;
+    if (classes.includes("menu-cinnamon-org-applet"))
+        return "menu";
+    if (APP_CLASSES.some(name => classes.includes(`${name}-cinnamon-org-applet`)))
+        return "apps";
+    return "system";
+}
+
+function validZones(zones) {
+    return zones && typeof zones === "object" && !Array.isArray(zones) && Object.keys(zones).length > 0 &&
+        Object.entries(zones).every(([zone, values]) => ["left", "center", "right"].includes(zone) &&
+            values && typeof values === "object" && !Array.isArray(values) && Object.keys(values).length > 0 &&
+            Object.entries(values).every(([key, value]) => key in ZONE_KEYS && Number.isInteger(value) &&
+                value >= ZONE_KEYS[key][0] && value <= ZONE_KEYS[key][1]));
+}
+
 const PREVIEW_IFACE = `<node><interface name="io.github.CinnamonCustomizer">
     <method name="Preview"><arg type="s" direction="in"/><arg type="s" direction="out"/></method>
     <method name="ClearPreview"/>
@@ -102,7 +131,9 @@ class DockController {
             for (let [id, options] of Object.entries(values.panels)) {
                 if (!/^[0-9]+$/.test(id) || !options || typeof options !== "object" ||
                     Array.isArray(options) || Object.keys(options).some(k =>
-                        !["length", "gap", "reserve", "radius", "thickness"].includes(k)) ||
+                        !["length", "gap", "reserve", "radius", "thickness", "zones", "groups"].includes(k)) ||
+                    ("groups" in options && !validGroups(options.groups)) ||
+                    ("zones" in options && !validZones(options.zones)) ||
                     ("thickness" in options && (!Number.isInteger(options.thickness) ||
                         options.thickness < 20 || options.thickness > 60)))
                     throw new Error("Ungültige Panel-Vorschau");
@@ -142,7 +173,8 @@ class DockController {
     add(panel) {
         let record = {panel, allocationId: 0, destroyId: 0, styleId: 0, strut: null,
                       originalStyle: panel.actor.get_style(), appliedStyle: null, padding: null,
-                      geometry: false, geometryTarget: null};
+                      geometry: false, geometryTarget: null, zoneStyles: null, groupStyles: new Map(),
+                  buttons: {orig: null, handlers: []}};
         record.allocationId = panel.actor.connect("notify::allocation", () => this.schedule());
         record.styleId = panel.actor.connect("notify::style", () => this.schedule());
         record.destroyId = panel.actor.connect("destroy", () => {
@@ -167,6 +199,9 @@ class DockController {
             record.panel.actor.disconnect(record.destroyId);
             record.panel.actor.disconnect(record.styleId);
             this.stopGeometryAnimation(record);
+            this.applyZones(record, {});
+            this.applyGroups(record, {});
+            this.applyButtons(record, {});
             if (record.appliedStyle !== null && record.panel.actor.get_style() === record.appliedStyle)
                 record.panel.actor.set_style(record.originalStyle);
             if (record.geometry) {
@@ -179,8 +214,140 @@ class DockController {
         Main.layoutManager.updateChrome();
     }
 
+    applyZones(record, config) {
+        let panel = record.panel;
+        let boxes = {left: panel._leftBox, center: panel._centerBox, right: panel._rightBox};
+        let horizontal = panel.panelPosition === 0 || panel.panelPosition === 1;
+        let edges = horizontal ? ["left", "right"] : ["top", "bottom"];
+        if (!config.zones && !record.zoneStyles)
+            return;
+        record.zoneStyles = record.zoneStyles || {};
+        for (let [zone, box] of Object.entries(boxes)) {
+            let values = config.zones && config.zones[zone];
+            let saved = record.zoneStyles[zone];
+            if (!values) {
+                if (saved && box.get_style() === saved.applied)
+                    box.set_style(saved.original);
+                delete record.zoneStyles[zone];
+                continue;
+            }
+            if (!saved || box.get_style() !== saved.applied)
+                saved = record.zoneStyles[zone] = {original: box.get_style(), applied: null};
+            let style = saved.original || "";
+            if (style.trim() && !style.trim().endsWith(";"))
+                style += ";";
+            if ("inset" in values) {
+                let sides = zone === "left" ? [edges[0]] : zone === "right" ? [edges[1]] : edges;
+                for (let side of sides)
+                    style += ` padding-${side}: ${values.inset}px;`;
+            }
+            if ("spacing" in values)
+                style += ` spacing: ${values.spacing}px;`;
+            if (box.get_style() !== style)
+                box.set_style(style);
+            saved.applied = style;
+        }
+        if (!config.zones)
+            record.zoneStyles = null;
+    }
+
+    applyGroups(record, config) {
+        let panel = record.panel;
+        let horizontal = panel.panelPosition === 0 || panel.panelPosition === 1;
+        let before = horizontal ? "left" : "top";
+        let actors = [panel._leftBox, panel._centerBox, panel._rightBox].flatMap(box => box.get_children());
+        let targets = new Map();
+        if (config.groups) {
+            for (let group of GROUP_KEYS.filter(key => key !== "buttons")) {
+                if (!(group in config.groups))
+                    continue;
+                let members = actors.filter(actor => appletGroup(actor) === group);
+                let first = members.find(actor => actor.visible && actor.width > 0) || members[0];
+                if (first)
+                    targets.set(first, ` margin-${before}: ${config.groups[group]}px;`);
+            }
+        }
+        for (let [actor, saved] of Array.from(record.groupStyles)) {
+            if (!actors.includes(actor)) {
+                record.groupStyles.delete(actor);
+            } else if (!targets.has(actor)) {
+                if (actor.get_style() === saved.applied)
+                    actor.set_style(saved.original);
+                record.groupStyles.delete(actor);
+            }
+        }
+        for (let [actor, margin] of targets) {
+            let saved = record.groupStyles.get(actor);
+            if (!saved || actor.get_style() !== saved.applied)
+                saved = {original: actor.get_style(), applied: null};
+            let style = saved.original || "";
+            if (style.trim() && !style.trim().endsWith(";"))
+                style += ";";
+            style += margin;
+            if (actor.get_style() !== style)
+                actor.set_style(style);
+            saved.applied = style;
+            record.groupStyles.set(actor, saved);
+        }
+    }
+
+    applyButtons(record, config) {
+        let panel = record.panel;
+        let state = record.buttons;
+        let horizontal = panel.panelPosition === 0 || panel.panelPosition === 1;
+        let pattern = horizontal ? /margin-right:\s*-?\d+px;?/g : /margin-bottom:\s*-?\d+px;?/g;
+        let side = horizontal ? "right" : "bottom";
+        let gap = config.groups && "buttons" in config.groups ? config.groups.buttons : null;
+        let isItem = actor => (actor.get_style_class_name() || "").includes("grouped-window-list-item-box");
+        let setMargin = (item, value) => {
+            let style = item.get_style() || "";
+            if (state.orig === null) {
+                let match = style.match(pattern);
+                state.orig = match ? parseInt(match[0].replace(/\D/g, ""), 10) : 6;
+            }
+            let next = style.replace(pattern, "").trim();
+            if (next && !next.endsWith(";"))
+                next += ";";
+            next += ` margin-${side}: ${value}px;`;
+            if (style !== next)
+                item.set_style(next);
+        };
+        for (let [actor, id] of state.handlers) {
+            try {
+                actor.disconnect(id);
+            } catch (error) {
+                // Der Aktor wurde bereits zerstört.
+            }
+        }
+        state.handlers = [];
+        let containers = [panel._leftBox, panel._centerBox, panel._rightBox]
+            .flatMap(box => box.get_children())
+            .filter(actor => (actor.get_style_class_name() || "").includes("grouped-window-list-cinnamon-org-applet"))
+            .flatMap(actor => actor.get_children());
+        for (let container of containers) {
+            if (gap === null) {
+                if (state.orig !== null)
+                    container.get_children().filter(isItem).forEach(item => setMargin(item, state.orig));
+                continue;
+            }
+            let hook = item => {
+                state.handlers.push([item, item.connect("notify::style", () => {
+                    if (isItem(item))
+                        setMargin(item, gap);
+                })]);
+                if (isItem(item))
+                    setMargin(item, gap);
+            };
+            state.handlers.push([container, container.connect("actor-added", (_actor, child) => hook(child))]);
+            container.get_children().forEach(hook);
+        }
+    }
+
     apply(record, config) {
         let panel = record.panel;
+        this.applyZones(record, config);
+        this.applyGroups(record, config);
+        this.applyButtons(record, config);
         let live = this.preview.panels[String(panel.panelId)];
         if ("radius" in config || "color" in config) {
             let current = panel.actor.get_style();
@@ -386,7 +553,10 @@ class DockController {
                           options.gap > 100 || typeof options.reserve !== "boolean")) ||
                         (("radius" in options) && (!Number.isInteger(options.radius) || options.radius < 0 ||
                           options.radius > 50)) ||
-                        (!("length" in options) && !("radius" in options) &&
+                        ("zones" in options && !validZones(options.zones)) ||
+                        ("groups" in options && !validGroups(options.groups)) ||
+                        (!("length" in options) && !("radius" in options) && !("zones" in options) &&
+                         !("groups" in options) &&
                          !("color" in options) && !("thickness" in options)))
                         throw new Error("Ungültige Dock-Abmessungen");
                     let record = this.records.get(id) || this.add(panel);
