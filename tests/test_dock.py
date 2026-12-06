@@ -128,7 +128,8 @@ class DockTests(unittest.TestCase):
                          "PREVIOUS_PADDING_EXTENSION_HASH", "PREVIOUS_GTK_EXTENSION_HASH",
                          "PREVIOUS_DIRECT_PREVIEW_EXTENSION_HASH", "PREVIOUS_ANIMATED_PREVIEW_EXTENSION_HASH",
                          "PREVIOUS_GEOMETRY_FIX_EXTENSION_HASH", "PREVIOUS_ZONES_EXTENSION_HASH",
-                         "PREVIOUS_GROUPS_EXTENSION_HASH", "PREVIOUS_SYSTEM_GAP_EXTENSION_HASH"):
+                         "PREVIOUS_GROUPS_EXTENSION_HASH", "PREVIOUS_SYSTEM_GAP_EXTENSION_HASH",
+                         "PREVIOUS_BUTTON_GAP_EXTENSION_HASH"):
             with self.subTest(constant=constant):
                 (self.manager.extension_dir / "extension.js").write_bytes(old_script)
                 self.settings.reloaded.clear()

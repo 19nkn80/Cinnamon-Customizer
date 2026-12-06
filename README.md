@@ -3,14 +3,25 @@
 Eine GTK-4-Anwendung, mit der du Cinnamon-Panels und den Desktop-Hintergrund
 anpassen kannst.
 
-Aktuelle Version: **0.1**
+Aktuelle Version: **0.2**
 
 ## Funktionen
 
 - **Panel&Dock:** Farbe, Deckkraft, Größe, Rundung, Dock-Länge und Randabstand
   live anpassen. Optional bleibt Platz für maximierte Fenster frei.
+- **Menü:** Pro Panel zwischen dem Cinnamon-Menü und dem Classic-Menu-Applet
+  wechseln. Die jeweiligen Menü-Einstellungen werden beim Wechsel gesichert.
 - **Desktop Hintergrund:** Bilder auswählen, hinzufügen und entfernen.
   Originaldateien bleiben erhalten; die Anwendung verwaltet eigene Kopien.
+
+## Neuerungen in 0.2
+
+- **Menüwechsel:** Zwischen dem aktuellen Cinnamon-Menü und dem klassischen
+  Menü wechseln; Classic Menu wird bei Bedarf automatisch installiert.
+- **Menü-Einstellungen:** Die Konfigurationen beider Menüs werden separat
+  gesichert und beim Zurückwechseln wiederhergestellt.
+- **Panel-Anordnung:** Der Menüwechsel erhält die Position und berücksichtigt
+  die Applet-Ausrichtung und den eingestellten Menüabstand.
 
 ## Neuerungen in 0.1
 
@@ -53,6 +64,7 @@ Die Panel-Live-Vorschau und Dock-Erweiterung unterstützen derzeit **Cinnamon 6.
 getestet. Wayland und andere Cinnamon-Versionen sind nicht verifiziert.
 Für die Dock-Funktion muss das automatische Ausblenden des Panels ausgeschaltet
 sein.
+Das Classic-Menu-Applet unterstützt Cinnamon ab Version 6.6.
 
 ## Abhängigkeiten installieren
 
@@ -105,6 +117,16 @@ nicht erforderlich.
   Einstellungen wieder her, verändert aber nicht den Desktop-Hintergrund.
   Die Dock-Erweiterung bleibt installiert und aktiviert und kann in Cinnamon
   deaktiviert werden.
+- Beim ersten Wechsel zum klassischen Menü wird das Applet
+  [Classic Menu](https://cinnamon-spices.linuxmint.com/applets/view/432)
+  bei Bedarf aus Cinnamon Spices heruntergeladen und installiert.
+  Dafür ist eine Internetverbindung erforderlich. Die Applet-Konfigurationen
+  werden pro Panel unter `${XDG_STATE_HOME:-~/.local/state}/cinnamon-customizer/`
+  gesichert und können persönliche Einstellungen enthalten. Die
+  Panel-Zurücksetzung verändert nicht die gewählte Menüvariante.
+- Der Menüwechsel setzt genau ein unterstütztes Menü-Applet im ausgewählten
+  Panel voraus. Bei extern ersetzt wirkenden Menü-Instanzen oder mehreren
+  Menüs auf demselben Panel wird kein automatischer Wechsel vorgenommen.
 - Beim Auswählen eines Hintergrundbildes wird eine laufende Diashow nur nach
   Bestätigung beendet. Beim Entfernen des aktiven Bildes wird nach Bestätigung
   zu einem einfarbigen Hintergrund gewechselt.

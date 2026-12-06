@@ -140,6 +140,21 @@ def panel_entries(entries, panel_id):
     return [entry for entry in entries if entry.startswith(prefix)]
 
 
+def matching_applet_layout(current, saved):
+    if len(current) != len(saved):
+        return False
+    menus = {"menu@cinnamon.org", "classic-menu@fredcw"}
+    for now, old in zip(current, saved):
+        if now == old:
+            continue
+        left, right = now.split(":"), old.split(":")
+        if (len(left) not in (5, 6) or len(left) != len(right)
+                or left[:3] != right[:3] or left[3] not in menus or right[3] not in menus
+                or not left[4].isdigit() or not right[4].isdigit() or left[5:] != right[5:]):
+            return False
+    return True
+
+
 class AppletZoneManager:
     def __init__(self, settings, state_dir, backup):
         self.settings = settings
@@ -155,6 +170,7 @@ class AppletZoneManager:
                 isinstance(key, str) and re.fullmatch(r"[0-9]+", key) and isinstance(value, dict)
                 and set(value) == {"original", "last"}
                 and all(isinstance(v, list) and all(isinstance(e, str) for e in v) for v in value.values())
+                and len(value["original"]) == len(value["last"])
                 for key, value in state.items()):
             raise ValueError("Die Applet-Wiederherstellungsdaten sind beschädigt.")
         return state
@@ -174,7 +190,7 @@ class AppletZoneManager:
             raise ValueError("Dieses Panel enthält keine Applets.")
         state = self.state()
         record = state.get(panel_id)
-        if record and current != record["last"]:
+        if record and not matching_applet_layout(current, record["last"]):
             raise RuntimeError("Die Applet-Anordnung wurde extern geändert und wird nicht überschrieben.")
         updated = align_entries(entries, panel_id, zone)
         if updated == entries:
@@ -193,9 +209,20 @@ class AppletZoneManager:
             return
         entries = self.settings.get_enabled_applets()
         current = panel_entries(entries, panel_id)
-        if current != record["last"]:
+        if not matching_applet_layout(current, record["last"]):
             raise RuntimeError("Die Applet-Anordnung wurde extern geändert und wird nicht überschrieben.")
-        original = iter(record["original"])
+        original = []
+        for old, last, now in zip(record["original"], record["last"], current):
+            parts = old.split(":")
+            current_parts = now.split(":")
+            last_parts = last.split(":")
+            menus = {"menu@cinnamon.org", "classic-menu@fredcw"}
+            if (len(parts) >= 5 and len(last_parts) >= 5 and len(current_parts) >= 5
+                    and parts[3] in menus and last_parts[3] in menus and current_parts[3] in menus):
+                parts[3:5] = current_parts[3:5]
+                old = ":".join(parts)
+            original.append(old)
+        original = iter(original)
         self.backup()
         restored = [next(original) if entry in current else entry for entry in entries]
         self.settings.set_enabled_applets(restored)

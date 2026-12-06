@@ -20,7 +20,7 @@ function appletGroup(actor) {
     let classes = (actor.get_style_class_name() || "").split(" ");
     if (classes.includes("applet-separator"))
         return null;
-    if (classes.includes("menu-cinnamon-org-applet"))
+    if (classes.includes("menu-cinnamon-org-applet") || classes.includes("classic-menu-fredcw-applet"))
         return "menu";
     if (APP_CLASSES.some(name => classes.includes(`${name}-cinnamon-org-applet`)))
         return "apps";
@@ -174,7 +174,11 @@ class DockController {
         let record = {panel, allocationId: 0, destroyId: 0, styleId: 0, strut: null,
                       originalStyle: panel.actor.get_style(), appliedStyle: null, padding: null,
                       geometry: false, geometryTarget: null, zoneStyles: null, groupStyles: new Map(),
-                  buttons: {orig: null, handlers: []}};
+                      buttons: {orig: null, handlers: []}, childSignals: []};
+        for (let box of [panel._leftBox, panel._centerBox, panel._rightBox]) {
+            record.childSignals.push([box, box.connect("actor-added", () => this.schedule())]);
+            record.childSignals.push([box, box.connect("actor-removed", () => this.schedule())]);
+        }
         record.allocationId = panel.actor.connect("notify::allocation", () => this.schedule());
         record.styleId = panel.actor.connect("notify::style", () => this.schedule());
         record.destroyId = panel.actor.connect("destroy", () => {
@@ -195,6 +199,8 @@ class DockController {
             record.strut.destroy();
         }
         if (!destroyed) {
+            for (let [box, signal] of record.childSignals)
+                box.disconnect(signal);
             record.panel.actor.disconnect(record.allocationId);
             record.panel.actor.disconnect(record.destroyId);
             record.panel.actor.disconnect(record.styleId);

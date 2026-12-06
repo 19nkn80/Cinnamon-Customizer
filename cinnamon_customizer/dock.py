@@ -16,6 +16,7 @@ from .backend import atomic_write
 EXTENSION_ID = "panel-dock@cinnamon-customizer.local"
 EXTENSION_SOURCE = Path(__file__).parent / "extension"
 PREVIOUS_EXTENSION_HASH = "2503376f818290daf8b5a3dc30453b9399acff3812a64d0d7a83dc81ab3acad0"
+PREVIOUS_BUTTON_GAP_EXTENSION_HASH = "eda873e5b4548b5783b4c13460f5092be8c316848789c268a4d8623867f534a1"
 PREVIOUS_RADIUS_EXTENSION_HASH = "658508332cc2093e90a3d5d4aa79b89d57d38689fadbc8dbfa4b45a5a364f889"
 PREVIOUS_PADDING_EXTENSION_HASH = "ef9cab79f4ad2616c424737cc7876c30fe72f6e101615764cca4ae0d0a4823c0"
 PREVIOUS_GTK_EXTENSION_HASH = "643bcedec1218e0b2ba14ac82632e1ddd26523680c6deaeae42df77fd2aa5e75"
@@ -109,7 +110,7 @@ class DockManager:
                     PREVIOUS_ANIMATED_PREVIEW_EXTENSION_HASH, PREVIOUS_GEOMETRY_FIX_EXTENSION_HASH,
                     PREVIOUS_ZONES_EXTENSION_HASH,
                     PREVIOUS_GROUPS_EXTENSION_HASH,
-                    PREVIOUS_SYSTEM_GAP_EXTENSION_HASH}:
+                    PREVIOUS_SYSTEM_GAP_EXTENSION_HASH, PREVIOUS_BUTTON_GAP_EXTENSION_HASH}:
                 raise RuntimeError("Die installierte Dock-Erweiterung unterscheidet sich; sie wird nicht überschrieben.")
             atomic_write(self.extension_dir / "extension.js", new_script.decode("utf-8"))
             return old_script.decode("utf-8")

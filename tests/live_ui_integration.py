@@ -128,6 +128,33 @@ def main():
         assert [window.notebook.get_tab_label_text(window.notebook.get_nth_page(i))
                 for i in range(window.notebook.get_n_pages())] == ["Panel&Dock", "Desktop Hintergrund"]
 
+        from cinnamon_customizer.menu import CLASSIC_MENU, STANDARD_MENU
+
+        class Menus:
+            def __init__(self):
+                self.selected = STANDARD_MENU
+                self.calls = []
+
+            def current(self, panel_id):
+                return self.selected
+
+            def switch(self, panel_id, target):
+                self.calls.append((panel_id, target))
+                self.selected = target
+
+        real_menu_manager = window.menu_manager
+        menus = Menus()
+        window.menu_manager = menus
+        window.update_selected_panel()
+        panel_id = window.panel_selector.get_active_id()
+        assert window.menu_selector.get_active_id() == STANDARD_MENU
+        window.menu_selector.set_active_id(CLASSIC_MENU)
+        wait_for_idle()
+        assert menus.calls == [(panel_id, CLASSIC_MENU)]
+        assert window.menu_selector.get_active_id() == CLASSIC_MENU
+        assert window.root.get_sensitive()
+        window.menu_manager = real_menu_manager
+
         original_theme = window.settings.get_theme()
         window.dock_manager.preview = lambda _values: None
         window.dock_manager.clear_preview = lambda: None

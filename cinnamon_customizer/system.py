@@ -112,6 +112,40 @@ class CinnamonSettings:
         if self.panel_settings.get_strv("enabled-applets") != applets:
             raise RuntimeError("Die Applet-Anordnung wurde nicht gespeichert.")
 
+    def allocate_applet_id(self):
+        key = "next-applet-id"
+        if not self.panel_settings.is_writable(key):
+            raise RuntimeError("Die nächste Applet-ID ist nicht schreibbar.")
+        next_id = self.panel_settings.get_int(key)
+        used = {entry.split(":")[4] for entry in self.get_enabled_applets() if len(entry.split(":")) >= 5}
+        while str(next_id) in used:
+            next_id += 1
+        if not self.panel_settings.set_int(key, next_id + 1):
+            raise RuntimeError("Die nächste Applet-ID konnte nicht gespeichert werden.")
+        Gio.Settings.sync()
+        return str(next_id)
+
+    def wait_for_menu(self, uuid, instance_id, old_uuid, old_id):
+        import time
+        connection = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        code = ("(() => { let m = imports.ui.main.AppletManager; "
+                f"return !!m.get_object_for_uuid('{uuid}', '{instance_id}') && "
+                f"!m.get_object_for_uuid('{old_uuid}', '{old_id}'); }})()")
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            result = connection.call_sync(
+                "org.Cinnamon", "/org/Cinnamon", "org.Cinnamon", "Eval",
+                GLib.Variant("(s)", (code,)), GLib.VariantType.new("(bs)"),
+                Gio.DBusCallFlags.NO_AUTO_START, 2000, None,
+            )
+            success, value = result.unpack()
+            if not success:
+                raise RuntimeError("Cinnamon erlaubt die Prüfung des Menüwechsels nicht.")
+            if value == "true":
+                return
+            time.sleep(0.1)
+        raise RuntimeError("Cinnamon hat den Menüwechsel nicht rechtzeitig abgeschlossen.")
+
     def get_enabled_extensions(self):
         return self.panel_settings.get_strv("enabled-extensions")
 
