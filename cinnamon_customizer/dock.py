@@ -16,6 +16,13 @@ from .backend import atomic_write
 EXTENSION_ID = "panel-dock@cinnamon-customizer.local"
 EXTENSION_SOURCE = Path(__file__).parent / "extension"
 PREVIOUS_EXTENSION_HASH = "2503376f818290daf8b5a3dc30453b9399acff3812a64d0d7a83dc81ab3acad0"
+PREVIOUS_MENU_EXTENSION_HASH = "b428d4025ee4e537304620365950572b8984b53b95997a8420a15279a3855031"
+PREVIOUS_CLASSIC_VIEW_EXTENSION_HASH = "48747d371c40e06f82fd304418a23b31121c436856c29c091c2e7643a0673055"
+PREVIOUS_CLASSIC_LAYOUT_EXTENSION_HASH = "0a2e88f6774f8379c0193ff9545e9bc7fa70daab5e69f58b015ebdeb2139b3e4"
+PREVIOUS_CLASSIC_CATEGORIES_EXTENSION_HASH = "345137a71c72868a98ba930359a203797139a4e7d9f53d28e147f668371f0f11"
+PREVIOUS_CLASSIC_RESIZE_EXTENSION_HASH = "ca6ab825eeb52f41752d069da700f58e70a8ffd620f7df372f8ebf986312d123"
+PREVIOUS_CLASSIC_SCROLL_EXTENSION_HASH = "b8336b31676ed02d9a170262886f9e0ec11b5a86c09dc1cf3197662de9a86557"
+PREVIOUS_CLASSIC_COLUMNS_EXTENSION_HASH = "ba786feac3bb6f7f998f5c4c7ef4bae9e639423b79558de6bc014da4e461491d"
 PREVIOUS_BUTTON_GAP_EXTENSION_HASH = "eda873e5b4548b5783b4c13460f5092be8c316848789c268a4d8623867f534a1"
 PREVIOUS_RADIUS_EXTENSION_HASH = "658508332cc2093e90a3d5d4aa79b89d57d38689fadbc8dbfa4b45a5a364f889"
 PREVIOUS_PADDING_EXTENSION_HASH = "ef9cab79f4ad2616c424737cc7876c30fe72f6e101615764cca4ae0d0a4823c0"
@@ -110,7 +117,11 @@ class DockManager:
                     PREVIOUS_ANIMATED_PREVIEW_EXTENSION_HASH, PREVIOUS_GEOMETRY_FIX_EXTENSION_HASH,
                     PREVIOUS_ZONES_EXTENSION_HASH,
                     PREVIOUS_GROUPS_EXTENSION_HASH,
-                    PREVIOUS_SYSTEM_GAP_EXTENSION_HASH, PREVIOUS_BUTTON_GAP_EXTENSION_HASH}:
+                    PREVIOUS_SYSTEM_GAP_EXTENSION_HASH, PREVIOUS_BUTTON_GAP_EXTENSION_HASH,
+                    PREVIOUS_MENU_EXTENSION_HASH, PREVIOUS_CLASSIC_VIEW_EXTENSION_HASH,
+                    PREVIOUS_CLASSIC_LAYOUT_EXTENSION_HASH, PREVIOUS_CLASSIC_CATEGORIES_EXTENSION_HASH,
+                    PREVIOUS_CLASSIC_RESIZE_EXTENSION_HASH, PREVIOUS_CLASSIC_SCROLL_EXTENSION_HASH,
+                    PREVIOUS_CLASSIC_COLUMNS_EXTENSION_HASH}:
                 raise RuntimeError("Die installierte Dock-Erweiterung unterscheidet sich; sie wird nicht überschrieben.")
             atomic_write(self.extension_dir / "extension.js", new_script.decode("utf-8"))
             return old_script.decode("utf-8")
@@ -189,6 +200,28 @@ class DockManager:
             "org.Cinnamon", PREVIEW_PATH, PREVIEW_INTERFACE, "ClearPreview",
             None, GLib.VariantType.new("()"), Gio.DBusCallFlags.NO_AUTO_START, 2000, None,
         )
+
+    def set_menu_mode(self, panel_id, enabled):
+        self.prepare_preview()
+        result = self.preview_connection.call_sync(
+            "org.Cinnamon", PREVIEW_PATH, PREVIEW_INTERFACE, "SetMenuMode",
+            GLib.Variant("(sb)", (panel_id, enabled)), GLib.VariantType.new("(s)"),
+            Gio.DBusCallFlags.NO_AUTO_START, 5000, None,
+        )
+        error = result.unpack()[0]
+        if error:
+            raise RuntimeError(f"Menü konnte nicht aktiviert werden: {error}")
+
+    def set_menu_size(self, panel_id, width, height):
+        self.prepare_preview()
+        result = self.preview_connection.call_sync(
+            "org.Cinnamon", PREVIEW_PATH, PREVIEW_INTERFACE, "SetMenuSize",
+            GLib.Variant("(sii)", (panel_id, width, height)), GLib.VariantType.new("(s)"),
+            Gio.DBusCallFlags.NO_AUTO_START, 5000, None,
+        )
+        error = result.unpack()[0]
+        if error:
+            raise RuntimeError(f"Menügröße konnte nicht gesetzt werden: {error}")
 
     def apply(self, panel_id, length, gap, reserve):
         return self.update(panel_id, {"length": length, "gap": gap, "reserve": reserve})

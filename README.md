@@ -3,21 +3,43 @@
 Eine GTK-4-Anwendung, mit der du Cinnamon-Panels und den Desktop-Hintergrund
 anpassen kannst.
 
-Aktuelle Version: **0.2**
+Aktuelle Version: **0.3**
 
 ## Funktionen
 
 - **Panel&Dock:** Farbe, Deckkraft, Größe, Rundung, Dock-Länge und Randabstand
   live anpassen. Optional bleibt Platz für maximierte Fenster frei.
-- **Menü:** Pro Panel zwischen dem Cinnamon-Menü und dem Classic-Menu-Applet
-  wechseln. Die jeweiligen Menü-Einstellungen werden beim Wechsel gesichert.
+- **Classic Menu:** Eigener Tab mit Panel-Auswahl und Umschalter zwischen modernem und
+  integriertem klassischem Menü. Hier lassen sich auch Menügröße und
+  Menüabstand einstellen; ein zusätzliches Applet ist nicht nötig.
 - **Desktop Hintergrund:** Bilder auswählen, hinzufügen und entfernen.
   Originaldateien bleiben erhalten; die Anwendung verwaltet eigene Kopien.
+
+## Neuerungen in 0.3
+
+- **Integrierte klassische Menüansicht:** Suche, Kategorien, Favoriten,
+  Anwendungsstart und Sitzungsaktionen über die Customizer-Erweiterung.
+  Suchfeld, linksbündige Listen und eine scrollbare Favoritenleiste verwenden
+  das aktive Cinnamon-Theme. Die Kategorien stammen aus dem Cinnamon-Menü;
+  Orte und zuletzt verwendete Dateien sind ebenfalls erreichbar.
+- **Klassische Menügröße:** Das Menü bleibt beim Wechsel der Kategorien
+  gleich groß. Die Größe lässt sich pro Panel über Breite und Höhe im
+  Customizer oder durch Ziehen am Eckgriff des geöffneten Menüs ändern.
+  Sie wird gespeichert und bei kleinen Bildschirmen auf den verfügbaren
+  Platz begrenzt.
+- **Spaltenbreiten:** Die Trennlinien im klassischen Menü lassen sich ziehen.
+  Die Breiten werden pro Panel gespeichert und bei einem kleineren Menü
+  vorübergehend angepasst, damit die Anwendungsliste sichtbar bleibt.
+- **Migration:** Ein vorhandenes Classic-Menu-Applet wird beim Menüwechsel durch
+  das Cinnamon-Menü ersetzt. Die Konfigurationen beider Applets werden gesichert.
+  Die klassische Ansicht ist ein eigenständiger, vereinfachter Nachbau:
+  Einstellungen und Funktionen des alten Applets werden nicht vollständig
+  übernommen.
 
 ## Neuerungen in 0.2
 
 - **Menüwechsel:** Zwischen dem aktuellen Cinnamon-Menü und dem klassischen
-  Menü wechseln; Classic Menu wird bei Bedarf automatisch installiert.
+  Menü wechseln (damals über das separat installierte Classic-Menu-Applet).
 - **Menü-Einstellungen:** Die Konfigurationen beider Menüs werden separat
   gesichert und beim Zurückwechseln wiederhergestellt.
 - **Panel-Anordnung:** Der Menüwechsel erhält die Position und berücksichtigt
@@ -64,7 +86,8 @@ Die Panel-Live-Vorschau und Dock-Erweiterung unterstützen derzeit **Cinnamon 6.
 getestet. Wayland und andere Cinnamon-Versionen sind nicht verifiziert.
 Für die Dock-Funktion muss das automatische Ausblenden des Panels ausgeschaltet
 sein.
-Das Classic-Menu-Applet unterstützt Cinnamon ab Version 6.6.
+Die integrierte klassische Menüansicht benötigt ebenfalls Cinnamon 6.6.
+Getestet mit **Linux Mint 22.3 (Zena)** und **Cinnamon 6.6.9** unter X11.
 
 ## Abhängigkeiten installieren
 
@@ -117,13 +140,15 @@ nicht erforderlich.
   Einstellungen wieder her, verändert aber nicht den Desktop-Hintergrund.
   Die Dock-Erweiterung bleibt installiert und aktiviert und kann in Cinnamon
   deaktiviert werden.
-- Beim ersten Wechsel zum klassischen Menü wird das Applet
-  [Classic Menu](https://cinnamon-spices.linuxmint.com/applets/view/432)
-  bei Bedarf aus Cinnamon Spices heruntergeladen und installiert.
-  Dafür ist eine Internetverbindung erforderlich. Die Applet-Konfigurationen
-  werden pro Panel unter `${XDG_STATE_HOME:-~/.local/state}/cinnamon-customizer/`
-  gesichert und können persönliche Einstellungen enthalten. Die
-  Panel-Zurücksetzung verändert nicht die gewählte Menüvariante.
+- Die klassische Ansicht verwendet das vorhandene Cinnamon-Menü-Applet und
+  die Customizer-Erweiterung, benötigt aber keinen Download und kein separates
+  Classic-Menu-Applet. Die Einstellungen des modernen Menüs bleiben beim
+  Umschalten erhalten. Bei der Migration eines alten Classic-Menu-Applets werden
+  dessen Einstellungen unter
+  `${XDG_STATE_HOME:-~/.local/state}/cinnamon-customizer/menu-configurations.json`
+  gesichert, aber nicht vollständig in den Nachbau übertragen. Die Sicherung
+  kann persönliche Einstellungen enthalten. Die Panel-Zurücksetzung verändert
+  nicht die gewählte Menüvariante.
 - Der Menüwechsel setzt genau ein unterstütztes Menü-Applet im ausgewählten
   Panel voraus. Bei extern ersetzt wirkenden Menü-Instanzen oder mehreren
   Menüs auf demselben Panel wird kein automatischer Wechsel vorgenommen.

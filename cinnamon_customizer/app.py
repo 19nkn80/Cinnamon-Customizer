@@ -15,8 +15,8 @@ from gi.repository import Gdk, Gio, GLib, Gtk
 
 from .backend import PreviewManager
 from .background import BackgroundManager, image_preview
-from .dock import EXTENSION_ID, DockManager
-from .menu import CLASSIC_MENU, STANDARD_MENU, MenuManager
+from .dock import DockManager
+from .menu import CLASSIC_MENU, STANDARD_MENU, MENU_HEIGHT, MENU_WIDTH, MenuManager
 from .panels import AppletZoneManager, PanelSizeManager
 from .system import BackgroundSettings, CinnamonSettings, reload_theme
 
@@ -39,10 +39,10 @@ class Window(Gtk.ApplicationWindow):
         self.panel_manager = PanelSizeManager(self.settings, self.manager.state_dir, self.manager.backup)
         self.applet_manager = AppletZoneManager(self.settings, self.manager.state_dir, self.manager.backup)
         config_home = os.environ.get("XDG_CONFIG_HOME") or str(home / ".config")
-        self.menu_manager = MenuManager(self.settings, self.manager.state_dir, self.manager.backup,
-                                        home, config_home, data_home, data_dirs)
         self.dock_manager = DockManager(self.settings, self.panel_manager, data_home,
                                         self.manager.state_dir, self.manager.backup)
+        self.menu_manager = MenuManager(self.settings, self.manager.state_dir, self.manager.backup,
+                                        home, config_home, self.dock_manager)
         self.loading = True
         self.pending = {}
         self.inflight = None
@@ -143,25 +143,17 @@ class Window(Gtk.ApplicationWindow):
         default_button.connect("clicked", self.reset_applets)
         zone_row.append(default_button)
         panel_box.append(zone_row)
-        self.menu_label = Gtk.Label(label="Menü", xalign=0, wrap=True)
-        panel_box.append(self.menu_label)
-        self.menu_selector = Gtk.ComboBoxText()
-        self.menu_selector.append(STANDARD_MENU, "Neues Cinnamon-Menü")
-        self.menu_selector.append(CLASSIC_MENU, "Klassisches Menü (Classic Menu)")
-        self.menu_selector.connect("changed", self.change_menu)
-        panel_box.append(self.menu_selector)
         zone_frame = Gtk.Expander(label="Abstände der Gruppen")
         zone_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin_top=6)
         zone_frame.set_child(zone_box)
         panel_box.append(zone_frame)
         zone_box.append(Gtk.Label(
-            label="Menü | Fensterliste/Starter | Systembereich (Netzwerk, Lautstärke, Uhr …) verschieben. "
+            label="Fensterliste/Starter | Systembereich (Netzwerk, Lautstärke, Uhr …) verschieben. "
                   "Unveränderte Werte bleiben beim Theme-Standard.",
             xalign=0, wrap=True))
         self.group_scales = {}
         self.zone_scales = {}
         for group, text, upper in (
-                ("menu", "Menü: Abstand zum Rand", 200),
                 ("apps", "Fensterliste/Starter: Abstand davor", 200),
                 ("system", "Systembereich: Abstand davor", 200),
                 ("buttons", "Abstand zwischen den Fenster-Buttons", 40)):
@@ -179,6 +171,60 @@ class Window(Gtk.ApplicationWindow):
         scale.connect("value-changed", self.schedule_zones)
         zone_box.append(scale)
         self.zone_scales[("all", "spacing")] = scale
+        self.dock_reserve = Gtk.CheckButton(label="Platz für maximierte Fenster freihalten")
+        self.dock_reserve.connect("toggled", self.schedule_dock)
+        panel_box.append(self.dock_reserve)
+
+        reset = Gtk.Button(label="Panel- und Dock-Änderungen zurücksetzen")
+        reset.connect("clicked", self.reset_all)
+        box.append(reset)
+
+        menu_scroll = Gtk.ScrolledWindow()
+        menu_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        self.notebook.append_page(menu_scroll, Gtk.Label(label="Classic Menu"))
+        menu_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14,
+                           margin_start=20, margin_end=20, margin_top=20, margin_bottom=20)
+        menu_scroll.set_child(menu_box)
+        menu_box.append(Gtk.Label(label="Ausgewähltes Panel", xalign=0))
+        self.menu_panel_selector = Gtk.ComboBoxText()
+        self.menu_panel_selector.connect("changed", self.menu_panel_changed)
+        menu_box.append(self.menu_panel_selector)
+        self.menu_label = Gtk.Label(label="Menüvariante", xalign=0, wrap=True)
+        menu_box.append(self.menu_label)
+        switch_row = Gtk.Box(spacing=12)
+        switch_row.append(Gtk.Label(label="Modern"))
+        self.menu_switch = Gtk.Switch(valign=Gtk.Align.CENTER)
+        self.menu_switch.connect("notify::active", self.change_menu)
+        switch_row.append(self.menu_switch)
+        switch_row.append(Gtk.Label(label="Klassisch"))
+        menu_box.append(switch_row)
+        menu_box.append(Gtk.Label(label="Klassisches Menü: Größe (logische Pixel)", xalign=0))
+        size_row = Gtk.Box(spacing=24)
+        width_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        width_box.append(Gtk.Label(label="Breite", xalign=0))
+        self.menu_width = Gtk.SpinButton.new_with_range(*MENU_WIDTH, 1)
+        self.menu_width.connect("value-changed", self.menu_size_edited)
+        width_box.append(self.menu_width)
+        size_row.append(width_box)
+        height_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        height_box.append(Gtk.Label(label="Höhe", xalign=0))
+        self.menu_height = Gtk.SpinButton.new_with_range(*MENU_HEIGHT, 1)
+        self.menu_height.connect("value-changed", self.menu_size_edited)
+        height_box.append(self.menu_height)
+        size_row.append(height_box)
+        self.menu_size_apply = Gtk.Button(label="Übernehmen", valign=Gtk.Align.END)
+        self.menu_size_apply.connect("clicked", self.apply_menu_size)
+        size_row.append(self.menu_size_apply)
+        menu_box.append(size_row)
+        self.menu_size_dirty = False
+        self.menu_size_panel = None
+        menu_box.append(Gtk.Label(label="Menü: Abstand zum Rand (logische Pixel)", xalign=0))
+        menu_spacing = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 200, 1)
+        menu_spacing.set_digits(0)
+        menu_spacing.set_draw_value(True)
+        menu_spacing.connect("value-changed", self.schedule_groups, "menu")
+        menu_box.append(menu_spacing)
+        self.group_scales["menu"] = menu_spacing
         for scale in (self.opacity, self.panel_size, self.radius, self.dock_length, self.dock_gap,
                       *self.zone_scales.values(), *self.group_scales.values()):
             controllers = scale.observe_controllers()
@@ -188,13 +234,6 @@ class Window(Gtk.ApplicationWindow):
                     controller.connect("drag-begin", self.slider_begin, scale)
                     controller.connect("drag-end", self.slider_end, scale)
                     controller.connect("cancel", self.slider_cancel, scale)
-        self.dock_reserve = Gtk.CheckButton(label="Platz für maximierte Fenster freihalten")
-        self.dock_reserve.connect("toggled", self.schedule_dock)
-        panel_box.append(self.dock_reserve)
-
-        reset = Gtk.Button(label="Panel- und Dock-Änderungen zurücksetzen")
-        reset.connect("clicked", self.reset_all)
-        box.append(reset)
 
         background_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12,
                                  margin_start=20, margin_end=20, margin_top=20, margin_bottom=20)
@@ -272,6 +311,10 @@ class Window(Gtk.ApplicationWindow):
                 (self.settings.panel_settings, "panels-height", self.update_current_size)):
             handler = settings.connect(f"changed::{key}", self.settings_changed, callback)
             self.settings_signal_ids.append((settings, handler))
+        self.manager.state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.menu_size_monitor = Gio.File.new_for_path(str(self.manager.state_dir)).monitor_directory(
+            Gio.FileMonitorFlags.NONE, None)
+        self.menu_size_monitor.connect("changed", self.menu_size_changed)
         self.update_theme()
         self.load_theme_controls()
         self.update_panels()
@@ -298,6 +341,7 @@ class Window(Gtk.ApplicationWindow):
         self.closed = True
         self.cancel_all()
         self.disconnect_background()
+        self.menu_size_monitor.cancel()
         for settings, handler in self.settings_signal_ids:
             settings.disconnect(handler)
         self.settings_signal_ids.clear()
@@ -533,11 +577,14 @@ class Window(Gtk.ApplicationWindow):
         self.loading = True
         selected = self.panel_selector.get_active_id()
         self.panel_selector.remove_all()
+        self.menu_panel_selector.remove_all()
         try:
             panels = self.panel_manager.panels()
             positions = {"top": "oben", "bottom": "unten", "left": "links", "right": "rechts"}
             for panel_id, monitor, position in panels:
-                self.panel_selector.append(panel_id, f"Panel {panel_id} – Monitor {monitor}, {positions[position]}")
+                label = f"Panel {panel_id} – Monitor {monitor}, {positions[position]}"
+                self.panel_selector.append(panel_id, label)
+                self.menu_panel_selector.append(panel_id, label)
             if selected in {panel[0] for panel in panels}:
                 self.panel_selector.set_active_id(selected)
             elif panels:
@@ -555,15 +602,26 @@ class Window(Gtk.ApplicationWindow):
         self.loading = True
         try:
             panel_id = self.panel_selector.get_active_id()
+            if panel_id is not None:
+                self.menu_panel_selector.set_active_id(panel_id)
+            else:
+                self.menu_panel_selector.set_active(-1)
             enabled = panel_id is not None
             for widget in (self.panel_size, self.radius, self.dock_length, self.dock_gap, self.dock_reserve,
                            *self.zone_scales.values(), *self.group_scales.values()):
                 widget.set_sensitive(enabled)
             if not enabled:
                 self.panel_size_label.set_text("Kein Panel ausgewählt.")
-                self.menu_selector.set_sensitive(False)
+                self.menu_switch.set_sensitive(False)
+                self.menu_width.set_sensitive(False)
+                self.menu_height.set_sensitive(False)
+                self.menu_size_apply.set_sensitive(False)
                 return
             self.update_menu(panel_id)
+            if self.menu_size_panel != panel_id:
+                self.menu_size_panel = panel_id
+                self.menu_size_dirty = False
+            self.update_menu_size(panel_id)
             self.update_current_size()
             pending_size = self.pending_value(("size", panel_id))
             if pending_size is not None:
@@ -612,18 +670,23 @@ class Window(Gtk.ApplicationWindow):
         try:
             current = self.menu_manager.current(panel_id)
         except RuntimeError as error:
-            self.menu_selector.set_active(-1)
-            self.menu_selector.set_sensitive(False)
+            self.menu_switch.set_sensitive(False)
             self.menu_label.set_text(str(error))
         else:
-            self.menu_label.set_text("Menü")
-            self.menu_selector.set_active_id(current)
-            self.menu_selector.set_sensitive(True)
+            self.menu_label.set_text("Menüvariante")
+            self.menu_switch.set_active(current == CLASSIC_MENU)
+            self.menu_switch.set_sensitive(True)
 
-    def change_menu(self, selector):
+    def menu_panel_changed(self, selector):
+        if not self.loading:
+            panel_id = selector.get_active_id()
+            if panel_id is not None:
+                self.panel_selector.set_active_id(panel_id)
+
+    def change_menu(self, selector, _param):
         panel_id = self.panel_selector.get_active_id()
-        target = selector.get_active_id()
-        if self.loading or panel_id is None or target is None:
+        target = CLASSIC_MENU if selector.get_active() else STANDARD_MENU
+        if self.loading or panel_id is None:
             return
         if self.inflight is not None or self.pending or self.dock_timer is not None:
             self.show_error("Bitte warten, bis die laufende Panel-Änderung abgeschlossen ist.")
@@ -634,14 +697,75 @@ class Window(Gtk.ApplicationWindow):
             return
         self.error_text = None
         self.root.set_sensitive(False)
-        self.show_status("Menü wird gewechselt; Classic Menu wird bei Bedarf installiert …")
+        self.show_status("Menü wird gewechselt …")
         self.inflight = (("menu", panel_id), target)
         future = self.executor.submit(self.switch_menu, panel_id, target)
         future.add_done_callback(lambda result: GLib.idle_add(self.menu_finished, result))
 
+    def update_menu_size(self, panel_id):
+        enabled = self.menu_switch.get_sensitive()
+        for widget in (self.menu_width, self.menu_height, self.menu_size_apply):
+            widget.set_sensitive(enabled)
+        if enabled and not self.menu_size_dirty:
+            width, height = self.menu_manager.size(panel_id)
+            self.menu_width.set_value(width)
+            self.menu_height.set_value(height)
+
+    def menu_size_edited(self, *_args):
+        if not self.loading:
+            self.menu_size_dirty = True
+
+    def menu_size_changed(self, _monitor, file, other, _event):
+        if not any(item and item.get_basename() == self.menu_manager.size_file.name for item in (file, other)):
+            return
+        if self.closed or self.menu_size_dirty:
+            return
+        panel_id = self.panel_selector.get_active_id()
+        if panel_id is not None:
+            previous = self.loading
+            self.loading = True
+            try:
+                self.update_menu_size(panel_id)
+            except ERRORS as error:
+                self.show_error(f"Menügröße konnte nicht gelesen werden: {error}")
+            finally:
+                self.loading = previous
+
+    def apply_menu_size(self, _button):
+        panel_id = self.panel_selector.get_active_id()
+        if panel_id is None:
+            return
+        if self.inflight is not None or self.pending or self.dock_timer is not None:
+            self.show_error("Bitte warten, bis die laufende Panel-Änderung abgeschlossen ist.")
+            return
+        width, height = self.menu_width.get_value_as_int(), self.menu_height.get_value_as_int()
+        self.root.set_sensitive(False)
+        self.inflight = (("menu-size", panel_id), (width, height))
+        self.show_status("Menügröße wird gespeichert …")
+        future = self.executor.submit(self.menu_manager.set_size, panel_id, width, height)
+        future.add_done_callback(lambda result: GLib.idle_add(self.menu_size_finished, result))
+
+    def menu_size_finished(self, future):
+        self.inflight = None
+        if self.closed:
+            return GLib.SOURCE_REMOVE
+        try:
+            future.result()
+        except Exception as error:
+            self.show_error(f"Menügröße konnte nicht gespeichert werden: {error}")
+        else:
+            self.menu_size_dirty = False
+            self.show_status("Menügröße gespeichert.")
+        if self.reset_requested:
+            self.perform_reset()
+        else:
+            self.root.set_sensitive(True)
+            self.update_selected_panel()
+            self.dispatch()
+            self.maybe_finish_close()
+        return GLib.SOURCE_REMOVE
+
     def switch_menu(self, panel_id, target):
-        if EXTENSION_ID in self.settings.get_enabled_extensions():
-            self.dock_manager.prepare_preview()
         self.menu_manager.switch(panel_id, target)
 
     def menu_finished(self, future):

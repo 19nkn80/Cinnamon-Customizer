@@ -99,6 +99,11 @@ def main():
                 self.calls.append(("dock", panel_id, length, gap, reserve))
                 return self.revision()
 
+            def apply_groups(self, panel_id, groups):
+                self.panels.setdefault(panel_id, {})["groups"] = groups
+                self.calls.append(("groups", panel_id, groups))
+                return self.revision()
+
             def reset_all(self):
                 if not self.panels:
                     return None
@@ -126,33 +131,79 @@ def main():
                 time.sleep(.005)
 
         assert [window.notebook.get_tab_label_text(window.notebook.get_nth_page(i))
-                for i in range(window.notebook.get_n_pages())] == ["Panel&Dock", "Desktop Hintergrund"]
+                for i in range(window.notebook.get_n_pages())] == ["Panel&Dock", "Classic Menu", "Desktop Hintergrund"]
+        menu_page = window.notebook.get_nth_page(1)
+        assert all(widget.is_ancestor(menu_page) for widget in (
+            window.menu_panel_selector, window.menu_switch, window.menu_width, window.menu_height,
+            window.menu_size_apply, window.group_scales["menu"]))
+        assert not window.group_scales["apps"].is_ancestor(menu_page)
+        assert window.menu_switch.get_prev_sibling().get_text() == "Modern"
+        assert window.menu_switch.get_next_sibling().get_text() == "Klassisch"
+        assert window.menu_width.get_parent() != window.menu_height.get_parent()
+        assert window.menu_width.get_prev_sibling().get_text() == "Breite"
+        assert window.menu_height.get_prev_sibling().get_text() == "Höhe"
 
         from cinnamon_customizer.menu import CLASSIC_MENU, STANDARD_MENU
+        from cinnamon_customizer.backend import atomic_write
 
         class Menus:
             def __init__(self):
                 self.selected = STANDARD_MENU
                 self.calls = []
+                self.size_file = real_menu_manager.size_file
+                self.fail = False
 
             def current(self, panel_id):
                 return self.selected
 
             def switch(self, panel_id, target):
                 self.calls.append((panel_id, target))
+                if self.fail:
+                    raise RuntimeError("Wechsel fehlgeschlagen")
                 self.selected = target
+
+            def size(self, panel_id):
+                return real_menu_manager.size(panel_id)
+
+            def set_size(self, panel_id, width, height):
+                self.calls.append((panel_id, width, height))
 
         real_menu_manager = window.menu_manager
         menus = Menus()
         window.menu_manager = menus
         window.update_selected_panel()
         panel_id = window.panel_selector.get_active_id()
-        assert window.menu_selector.get_active_id() == STANDARD_MENU
-        window.menu_selector.set_active_id(CLASSIC_MENU)
+        assert not window.menu_switch.get_active()
+        window.menu_switch.set_active(True)
         wait_for_idle()
         assert menus.calls == [(panel_id, CLASSIC_MENU)]
-        assert window.menu_selector.get_active_id() == CLASSIC_MENU
+        assert window.menu_switch.get_active()
         assert window.root.get_sensitive()
+        window.menu_switch.set_active(False)
+        wait_for_idle()
+        assert menus.calls[-1] == (panel_id, STANDARD_MENU)
+        assert not window.menu_switch.get_active()
+        menus.fail = True
+        window.menu_switch.set_active(True)
+        wait_for_idle()
+        assert not window.menu_switch.get_active()
+        assert "Wechsel fehlgeschlagen" in window.status.get_text()
+        menus.fail = False
+        window.menu_switch.set_active(True)
+        wait_for_idle()
+        assert window.menu_switch.get_active()
+        atomic_write(menus.size_file, '{"panels": {"' + panel_id + '": {"width": 700, "height": 550}}}')
+        deadline = time.monotonic() + 5
+        while window.menu_width.get_value_as_int() != 700:
+            assert time.monotonic() < deadline, "Menügröße nach Ziehen nicht aktualisiert"
+            GLib.MainContext.default().iteration(False)
+            time.sleep(.01)
+        assert window.menu_height.get_value_as_int() == 550
+        window.menu_width.set_value(720)
+        window.menu_height.set_value(600)
+        window.menu_size_apply.emit("clicked")
+        wait_for_idle()
+        assert menus.calls[-1] == (panel_id, 720, 600)
         window.menu_manager = real_menu_manager
 
         original_theme = window.settings.get_theme()
@@ -171,6 +222,17 @@ def main():
         theme, panels, dock = Theme(), Panels(), Dock()
         window.manager, window.panel_manager, window.dock_manager = theme, panels, dock
         window.update_panels()
+        window.menu_panel_selector.set_active_id("2")
+        assert window.panel_selector.get_active_id() == "2"
+        dock.panels["2"] = {"groups": {"apps": 12}}
+        window.group_scales["menu"].set_value(33)
+        wait_for_idle()
+        assert dock.panels["2"]["groups"] == {"apps": 12, "menu": 33}
+        dock.panels.clear()
+        dock.calls.clear()
+        dock.previews.clear()
+        window.panel_selector.set_active_id("1")
+        assert window.menu_panel_selector.get_active_id() == "1"
         assert not window.pending and not theme.calls and not panels.calls and not dock.calls
         setting_thread = threading.Thread(target=lambda: window.settings.set_theme("worker-theme-test"))
         setting_thread.start()

@@ -1,15 +1,8 @@
-"""Install and switch Cinnamon menus while preserving per-instance settings."""
+"""Switch the built-in menu presentation and migrate the former applet safely."""
 
-import io
 import json
-import os
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 import re
-import stat
-import tempfile
-from urllib.error import URLError
-from urllib.request import urlopen
-import zipfile
 
 from gi.repository import GLib
 
@@ -20,8 +13,9 @@ from .panels import parse_panels
 STANDARD_MENU = "menu@cinnamon.org"
 CLASSIC_MENU = "classic-menu@fredcw"
 MENU_UUIDS = (STANDARD_MENU, CLASSIC_MENU)
-CLASSIC_URL = "https://cinnamon-spices.linuxmint.com/files/applets/classic-menu@fredcw.zip"
-CATALOG_URL = "https://cinnamon-spices.linuxmint.com/json/applets.json"
+DEFAULT_MENU_SIZE = (614, 539)
+MENU_WIDTH = (440, 1200)
+MENU_HEIGHT = (300, 1000)
 ENTRY = re.compile(r"(panel[0-9]+):(left|center|right):([0-9]+):([^:]+):([0-9]+)(:.*)?")
 
 
@@ -38,86 +32,38 @@ def menu_entry(entries, panel_id):
     return matches[0]
 
 
-def install_classic(data_home, data_dirs, version):
-    version_match = re.match(r"^(\d+)\.(\d+)", version)
-    if not version_match or tuple(map(int, version_match.groups())) < (6, 6):
-        raise RuntimeError("Classic Menu unterstützt Cinnamon 6.6 oder neuer.")
-    cinnamon_version = tuple(map(int, version_match.groups()))
-    roots = [Path(data_home), *(Path(directory) for directory in data_dirs)]
-
-    def usable(applet):
-        if (applet / "applet.js").is_file():
-            return True
-        return any(re.fullmatch(r"\d+\.\d+", child.name)
-                   and tuple(map(int, child.name.split("."))) <= cinnamon_version
-                   and (child / "applet.js").is_file() for child in applet.iterdir())
-
-    for root in roots:
-        applet = root / "cinnamon" / "applets" / CLASSIC_MENU
-        if applet.exists() or applet.is_symlink():
-            if not (applet / "metadata.json").is_file():
-                raise RuntimeError("Das installierte Classic Menu ist unvollständig; es wird nicht überschrieben.")
-            with (applet / "metadata.json").open(encoding="utf-8") as file:
-                metadata = json.load(file)
-            if not isinstance(metadata, dict) or metadata.get("uuid") != CLASSIC_MENU or not usable(applet):
-                raise RuntimeError("Das installierte Classic Menu hat eine ungültige Kennung.")
-            return
-
-    root = roots[0] / "cinnamon" / "applets"
-    root.mkdir(parents=True, exist_ok=True)
-    try:
-        with urlopen(CATALOG_URL, timeout=30) as response:
-            catalog_data = response.read(5 * 1024 * 1024 + 1)
-        if len(catalog_data) > 5 * 1024 * 1024:
-            raise RuntimeError("Der Cinnamon-Spices-Katalog ist zu groß.")
-        catalog = json.loads(catalog_data)
-        entry = catalog.get(CLASSIC_MENU) if isinstance(catalog, dict) else None
-        if (not isinstance(entry, dict) or entry.get("file") != "/files/applets/classic-menu@fredcw.zip"
-                or type(entry.get("last_edited")) is not int or entry["last_edited"] <= 0):
-            raise RuntimeError("Der Cinnamon-Spices-Katalog enthält keine gültigen Classic-Menu-Daten.")
-        with urlopen(CLASSIC_URL, timeout=30) as response:
-            archive = response.read(5 * 1024 * 1024 + 1)
-        if len(archive) > 5 * 1024 * 1024:
-            raise RuntimeError("Das Classic-Menu-Archiv ist zu groß.")
-        with tempfile.TemporaryDirectory(prefix=".classic-menu-", dir=root) as temp:
-            with zipfile.ZipFile(io.BytesIO(archive)) as bundle:
-                members = bundle.infolist()
-                if len(members) > 500 or sum(member.file_size for member in members) > 10 * 1024 * 1024:
-                    raise RuntimeError("Das entpackte Classic Menu ist zu groß.")
-                names = set()
-                for member in members:
-                    path = PurePosixPath(member.filename)
-                    mode = member.external_attr >> 16
-                    if (not path.parts or path.parts[0] != CLASSIC_MENU
-                            or ".." in path.parts or path.is_absolute()
-                            or member.filename in names
-                            or (stat.S_IFMT(mode) not in (0, stat.S_IFREG, stat.S_IFDIR))):
-                        raise RuntimeError("Das Classic-Menu-Archiv enthält einen ungültigen Eintrag.")
-                    names.add(member.filename)
-                bundle.extractall(temp)
-            source = Path(temp) / CLASSIC_MENU
-            metadata = json.loads((source / "metadata.json").read_text(encoding="utf-8"))
-            if not isinstance(metadata, dict) or metadata.get("uuid") != CLASSIC_MENU or not usable(source):
-                raise RuntimeError("Das Classic-Menu-Archiv ist unvollständig.")
-            metadata["last-edited"] = entry["last_edited"]
-            atomic_write(source / "metadata.json", json.dumps(metadata, indent=4))
-            target = root / CLASSIC_MENU
-            if target.exists() or target.is_symlink():
-                raise RuntimeError("Classic Menu wurde zwischenzeitlich installiert; bitte erneut versuchen.")
-            os.rename(source, target)
-    except (OSError, URLError, zipfile.BadZipFile) as error:
-        raise RuntimeError(f"Classic Menu konnte nicht installiert werden: {error}") from error
-
-
 class MenuManager:
-    def __init__(self, settings, state_dir, backup, home, config_home, data_home, data_dirs):
+    def __init__(self, settings, state_dir, backup, home, config_home, dock):
         self.settings = settings
         self.state_file = Path(state_dir) / "menu-configurations.json"
         self.backup = backup
         self.config_roots = (Path(config_home) / "cinnamon" / "spices",
                              Path(home) / ".cinnamon" / "configs")
-        self.data_home = data_home
-        self.data_dirs = data_dirs
+        self.mode_file = Path(state_dir) / "menu-modes.json"
+        self.size_file = Path(state_dir) / "menu-sizes.json"
+        self.dock = dock
+
+    def size(self, panel_id):
+        if not self.size_file.exists():
+            return DEFAULT_MENU_SIZE
+        data = json.loads(self.size_file.read_text(encoding="utf-8"))
+        if (not isinstance(data, dict) or set(data) != {"panels"} or not isinstance(data["panels"], dict)):
+            raise ValueError("Die gespeicherten Menügrößen sind beschädigt.")
+        for key, value in data["panels"].items():
+            if (not isinstance(key, str) or not re.fullmatch(r"[0-9]+", key)
+                    or not isinstance(value, dict) or set(value) != {"width", "height"}
+                    or type(value["width"]) is not int or not MENU_WIDTH[0] <= value["width"] <= MENU_WIDTH[1]
+                    or type(value["height"]) is not int or not MENU_HEIGHT[0] <= value["height"] <= MENU_HEIGHT[1]):
+                raise ValueError("Die gespeicherten Menügrößen sind beschädigt.")
+        value = data["panels"].get(panel_id)
+        return (value["width"], value["height"]) if value else DEFAULT_MENU_SIZE
+
+    def set_size(self, panel_id, width, height):
+        if (panel_id not in {panel[0] for panel in parse_panels(self.settings.get_panels())}
+                or type(width) is not int or not MENU_WIDTH[0] <= width <= MENU_WIDTH[1]
+                or type(height) is not int or not MENU_HEIGHT[0] <= height <= MENU_HEIGHT[1]):
+            raise ValueError("Ungültige Menügröße oder Panel-ID.")
+        self.dock.set_menu_size(panel_id, width, height)
 
     def state(self):
         if not self.state_file.exists():
@@ -140,12 +86,62 @@ class MenuManager:
         return state
 
     def current(self, panel_id):
-        return menu_entry(self.settings.get_enabled_applets(), panel_id)[1][4]
+        uuid = menu_entry(self.settings.get_enabled_applets(), panel_id)[1][4]
+        if uuid == CLASSIC_MENU:
+            return CLASSIC_MENU
+        return CLASSIC_MENU if self.modes()["panels"].get(panel_id, False) else STANDARD_MENU
+
+    def modes(self):
+        if not self.mode_file.exists():
+            return {"panels": {}}
+        modes = json.loads(self.mode_file.read_text(encoding="utf-8"))
+        if (not isinstance(modes, dict) or set(modes) != {"panels"} or not isinstance(modes["panels"], dict)
+                or not all(isinstance(key, str) and re.fullmatch(r"[0-9]+", key) and type(value) is bool
+                           for key, value in modes["panels"].items())):
+            raise ValueError("Die Menü-Konfiguration ist beschädigt.")
+        return modes
+
+    def switch(self, panel_id, target):
+        if target not in MENU_UUIDS:
+            raise ValueError("Unbekannte Menü-Variante.")
+        if panel_id not in {panel[0] for panel in parse_panels(self.settings.get_panels())}:
+            raise ValueError("Das ausgewählte Panel ist nicht mehr vorhanden.")
+        entries = self.settings.get_enabled_applets()
+        source = menu_entry(entries, panel_id)[1][4]
+        previous = self.modes()
+        enabled = target == CLASSIC_MENU
+        if source == STANDARD_MENU and previous["panels"].get(panel_id, False) == enabled:
+            return
+        self.dock.prepare_preview()
+        migrated = False
+        try:
+            if source == CLASSIC_MENU:
+                self.replace_legacy(panel_id, STANDARD_MENU)
+                migrated = True
+            self.backup()
+            updated = {"panels": dict(previous["panels"])}
+            updated["panels"][panel_id] = enabled
+            atomic_write(self.mode_file, json.dumps(updated))
+            self.dock.set_menu_mode(panel_id, enabled)
+        except (OSError, ValueError, RuntimeError, GLib.Error) as error:
+            rollback_errors = []
+            try:
+                atomic_write(self.mode_file, json.dumps(previous))
+                self.dock.set_menu_mode(panel_id, previous["panels"].get(panel_id, False))
+            except (OSError, ValueError, RuntimeError, GLib.Error) as rollback_error:
+                rollback_errors.append(str(rollback_error))
+            if migrated:
+                try:
+                    self.replace_legacy(panel_id, CLASSIC_MENU)
+                except (OSError, ValueError, RuntimeError, GLib.Error) as rollback_error:
+                    rollback_errors.append(str(rollback_error))
+            detail = f"; Rücknahme fehlgeschlagen: {'; '.join(rollback_errors)}" if rollback_errors else ""
+            raise RuntimeError(f"Menüwechsel fehlgeschlagen: {error}{detail}") from error
 
     def paths(self, uuid, instance_id):
         return [root / uuid / f"{instance_id}.json" for root in self.config_roots]
 
-    def switch(self, panel_id, target):
+    def replace_legacy(self, panel_id, target):
         if target not in MENU_UUIDS:
             raise ValueError("Unbekannte Menü-Variante.")
         if panel_id not in {panel[0] for panel in parse_panels(self.settings.get_panels())}:
@@ -164,8 +160,6 @@ class MenuManager:
                 raise RuntimeError("Das Menü wurde extern geändert; gespeicherte Einstellungen werden nicht überschrieben.")
             record["last"] = entries[index]
             record["pending"] = None
-        if target == CLASSIC_MENU:
-            install_classic(self.data_home, self.data_dirs, self.settings.cinnamon_version())
         self.settings.wait_for_menu(source, old_id, target, old_id)
         self.backup()
         snapshots = []
