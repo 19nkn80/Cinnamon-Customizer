@@ -31,6 +31,8 @@ class ClassicMenu {
         this.previousOpen = applet.openMenu;
         this.category = null;
         this.menu = new PopupMenu.PopupMenu(applet.actor, applet._orientation);
+        let calculatePosition = this.menu._calculatePosition.bind(this.menu);
+        this.menu._calculatePosition = () => this.calculatePosition(calculatePosition);
         this.menu.actor.set_name("cinnamon-customizer-classic-menu");
         Main.uiGroup.add_actor(this.menu.actor);
         this.menu.actor.hide();
@@ -73,6 +75,10 @@ class ClassicMenu {
         this.sidebar = new St.BoxLayout({style_class: "menu-favorites-box", vertical: true,
                                          style: "width: 60px;"});
         this.body.add_child(this.sidebar);
+        this.sourcePositionId = applet.actor.connect("notify::allocation", () => this.queuePosition());
+        this.panelActor = this.menu.getPanel();
+        this.panelPositionId = this.panelActor &&
+            this.panelActor.connect("notify::allocation", () => this.queuePosition());
         this.body.add_child(this.makeColumnHandle("sidebar", 28));
         let favoritesScroll = new St.ScrollView({y_expand: true});
         favoritesScroll.set_policy(St.PolicyType.NEVER, St.PolicyType.EXTERNAL);
@@ -150,6 +156,47 @@ class ClassicMenu {
         if (this.applet._orientation === St.Side.RIGHT)
             return Cinnamon.Cursor.RESIZE_BOTTOM_LEFT;
         return Cinnamon.Cursor.RESIZE_BOTTOM_RIGHT;
+    }
+
+    calculatePosition(original) {
+        let [x, y] = original();
+        if (this.applet._orientation !== St.Side.TOP && this.applet._orientation !== St.Side.BOTTOM)
+            return [x, y];
+        let button = this.sidebar && this.sidebar.get_last_child();
+        let icon = button && button.get_child && button.get_child();
+        if (!icon || !icon.mapped || !icon.width)
+            return [x, y];
+        let source = this.applet._applet_icon && this.applet._applet_icon.mapped ?
+            this.applet._applet_icon : this.applet.actor;
+        let [sourceX] = source.get_transformed_position();
+        let [sourceWidth] = source.get_transformed_size();
+        let [iconX] = icon.get_transformed_position();
+        let [iconWidth] = icon.get_transformed_size();
+        let [menuX] = this.menu.actor.get_transformed_position();
+        let [, , menuWidth] = this.menu.actor.get_preferred_size();
+        let monitor = Main.layoutManager.findMonitorForActor(this.applet.actor);
+        let left = monitor.x, right = monitor.x + monitor.width;
+        for (let panel of Main.panelManager.getPanelsInMonitor(monitor.index)) {
+            if (!panel.getIsVisible())
+                continue;
+            if (panel.panelPosition === 2)
+                left += panel.actor.width;
+            else if (panel.panelPosition === 3)
+                right -= panel.actor.width;
+        }
+        x = sourceX + sourceWidth / 2 - (iconX + iconWidth / 2 - menuX);
+        return [Math.round(Math.max(left, Math.min(Math.max(left, right - menuWidth), x))), y];
+    }
+
+    queuePosition() {
+        if (!this.menu.isOpen || this.positionIdle)
+            return;
+        this.positionIdle = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+            this.positionIdle = 0;
+            if (this.menu.isOpen)
+                this.menu.actor.set_position(...this.menu._calculatePosition());
+            return GLib.SOURCE_REMOVE;
+        });
     }
 
     setSize(size) {
@@ -401,10 +448,12 @@ class ClassicMenu {
             new imports.misc.gnomeSession.SessionManager().LogoutRemote(0);
             this.menu.close(false);
         }, Gio.ThemedIcon.new("system-log-out"), "favorite"));
-        this.sidebar.add_child(this.makeButton("Beenden", () => {
+        let shutdown = this.makeButton("Beenden", () => {
             new imports.misc.gnomeSession.SessionManager().ShutdownRemote();
             this.menu.close(false);
-        }, Gio.ThemedIcon.new("system-shutdown"), "favorite"));
+        }, Gio.ThemedIcon.new("system-shutdown"), "favorite");
+        shutdown.get_child().connect("notify::allocation", () => this.queuePosition());
+        this.sidebar.add_child(shutdown);
         this.renderApps();
     }
 
@@ -474,6 +523,11 @@ class ClassicMenu {
     destroy(restore = true) {
         this.cancelResize();
         this.cancelColumnResize();
+        if (this.positionIdle)
+            GLib.source_remove(this.positionIdle);
+        this.applet.actor.disconnect(this.sourcePositionId);
+        if (this.panelPositionId && !this.panelActor.is_finalized())
+            this.panelActor.disconnect(this.panelPositionId);
         this.applet.settings.disconnect(this.settingsId);
         this.applet.disconnect(this.orientationId);
         if (this.applet.on_applet_clicked === this.click)

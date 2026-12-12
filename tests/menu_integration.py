@@ -158,6 +158,10 @@ def main():
                 standard_actor = ("imports.ui.main.AppletManager.get_object_for_uuid("
                                   f"'{STANDARD_MENU}', '{menu[4]}')")
                 assert settings.get_enabled_applets() == entries
+                revision = dock.apply(panel_id, 60, 0, True)
+                status_path = state / "dock-status.json"
+                wait_for(lambda: (status := json.loads(status_path.read_text()))["revision"] == revision
+                         and not status["errors"], "centered panel geometry")
                 evaluate("global.settings.set_strv('favorite-apps', Array(5).fill('customizer-test.desktop'))")
                 evaluate(f"(() => {{ {standard_actor}.on_applet_clicked(null); return true; }})()")
                 popup = ("imports.ui.main.uiGroup.get_children().find("
@@ -184,6 +188,23 @@ def main():
                 assert evaluate(f"{favorites}.get_children()[0].get_child().get_n_children()") == 1
                 assert evaluate(f"Math.abs({favorites}.get_children()[0].get_child().get_transformed_position()[0] "
                                 f"- {sidebar}.get_last_child().get_child().get_transformed_position()[0])") < 3
+                def icon_alignment():
+                    return evaluate(f"(() => {{ let a={standard_actor}._applet_icon; "
+                                    f"let b={sidebar}.get_last_child().get_child(); "
+                                    "return (a.get_transformed_position()[0] + a.get_transformed_size()[0] / 2) - "
+                                    "(b.get_transformed_position()[0] + b.get_transformed_size()[0] / 2); })()")
+
+                assert abs(icon_alignment()) <= 2, ("menu icon alignment", icon_alignment())
+                revision = dock.apply(panel_id, 100, 0, True)
+                wait_for(lambda: (status := json.loads(status_path.read_text()))["revision"] == revision
+                         and not status["errors"], "full-width panel geometry")
+                wait_for(lambda: round(evaluate(f"{popup}.get_transformed_position()[0]")) == 0,
+                         "menu clamped at left edge")
+                revision = dock.apply(panel_id, 60, 0, True)
+                wait_for(lambda: (status := json.loads(status_path.read_text()))["revision"] == revision
+                         and not status["errors"], "restored centered panel geometry")
+                wait_for(lambda: abs(icon_alignment()) <= 2, "alignment after moving panel")
+                assert evaluate(f"{popup}.mapped"), "menu closed after moving panel"
                 categories = (f"{columns}.get_children()[0].get_children()"
                               ".find(a=>a.get_name()==='cinnamon-customizer-categories')")
                 entry = f"{main_box}.get_children()[0]"
@@ -309,6 +330,8 @@ def main():
                     assert actual == small, (labels[index], small, actual)
                     assert layout_geometry() == small_layout, labels[index]
                 manager.set_size(panel_id, 780, 640)
+                wait_for(lambda: [round(v) for v in evaluate(f"{popup}.get_transformed_size()")] == [780, 640],
+                         "menu size before column drag")
                 evaluate(f"(() => {{ {categories}.get_children()[0].emit('clicked', 1); return true; }})()")
                 assert evaluate(f"{entry}.get_name()") == "menu-search-entry"
                 assert evaluate(f"{entry}.get_transformed_position()[0]") > evaluate(
@@ -334,6 +357,7 @@ def main():
                 before_popup = evaluate(f"[...{popup}.get_transformed_position(), ...{popup}.get_transformed_size()]")
                 column_file = state / "menu-columns.json"
                 column_file.write_text(json.dumps({"panels": {"2": {"sidebar": 80, "categories": 160}}}))
+                assert evaluate(f"{popup}.mapped"), "menu closed before column resize"
                 drag_handle(sidebar_handle, 35, 0)
                 wait_for(lambda: layout_geometry()[0][2] == before_columns[0][2] + 35,
                          "resized favorites column")
@@ -343,10 +367,11 @@ def main():
                          "saved column widths")
                 assert json.loads(column_file.read_text())["panels"]["2"] == {"sidebar": 80, "categories": 160}
                 after_columns = layout_geometry()
+                assert abs(icon_alignment()) <= 2, ("alignment after column resize", icon_alignment())
                 assert after_columns[0][2] == before_columns[0][2] + 35, (before_columns, after_columns)
                 assert after_columns[-2][2] == before_columns[-2][2] + 45, (before_columns, after_columns)
                 assert after_columns[-1][2] == before_columns[-1][2] - 80, (before_columns, after_columns)
-                assert evaluate(f"[...{popup}.get_transformed_position(), ...{popup}.get_transformed_size()]") == before_popup
+                assert evaluate(f"[...{popup}.get_transformed_position(), ...{popup}.get_transformed_size()]")[1:] == before_popup[1:]
                 for index in range(len(labels)):
                     evaluate(f"(() => {{ {categories}.get_children()[{index}].emit('clicked', 1); return true; }})()")
                     time.sleep(.1)
@@ -427,7 +452,9 @@ def main():
                 wait_for(lambda: evaluate(f"{popup}.mapped"), "reloaded classic menu opened")
                 wait_for(lambda: [round(v) for v in evaluate(f"{popup}.get_transformed_size()")] == [780, 640],
                          "menu size after reload")
-                wait_for(lambda: layout_geometry() == after_columns, "column widths after extension reload")
+                wait_for(lambda: [item[2:] for item in layout_geometry()] ==
+                         [item[2:] for item in after_columns], "column widths after extension reload")
+                wait_for(lambda: abs(icon_alignment()) <= 2, "alignment after extension reload")
                 evaluate(f"(() => {{ {popup}._delegate.close(false); "
                          f"global.settings.set_strv('panels-enabled', ['{panel_id}:0:top']); return true; }})()")
                 wait_for(lambda: evaluate(f"!!{standard_actor} && {standard_actor}._orientation === imports.gi.St.Side.TOP"),
@@ -436,13 +463,15 @@ def main():
                 evaluate(f"(() => {{ {standard_actor}.openMenu(); return true; }})()")
                 wait_for(lambda: evaluate(f"{popup}.mapped"), "top panel menu opened")
                 time.sleep(.5)
+                sidebar = f"{popup}._delegate.box.get_children()[0].get_children()[0]"
+                assert abs(icon_alignment()) <= 2, ("top panel icon alignment", icon_alignment())
                 top_handle = f"{popup}._delegate.box.get_last_child()"
                 assert evaluate(f"{top_handle}.get_name()") == "cinnamon-customizer-menu-resize"
                 drag_handle(top_handle, 30, 25)
                 wait_for(lambda: manager.size(panel_id) == (810, 665), "top panel drag size")
                 second_id = settings.allocate_applet_id()
                 settings.set_enabled_applets(settings.get_enabled_applets() +
-                                             [f"panel2:left:0:{STANDARD_MENU}:{second_id}"])
+                                             [f"panel2:right:0:{STANDARD_MENU}:{second_id}"])
                 evaluate(f"global.settings.set_strv('panels-enabled', ['{panel_id}:0:top', '2:0:bottom'])")
                 second_actor = ("imports.ui.main.AppletManager.get_object_for_uuid("
                                 f"'{STANDARD_MENU}', '{second_id}')")
@@ -454,6 +483,11 @@ def main():
                 wait_for(lambda: evaluate(f"!!{second_popup}"), "second classic menu")
                 evaluate(f"(() => {{ {second_actor}.openMenu(); return true; }})()")
                 wait_for(lambda: evaluate(f"{second_popup}.mapped"), "second classic menu opened")
+                wait_for(lambda: evaluate(f"(() => {{ let p={second_popup}, "
+                                          f"m=imports.ui.main.layoutManager.findMonitorForActor({second_actor}.actor); "
+                                          "return Math.abs(p.get_transformed_position()[0] + "
+                                          "p.get_transformed_size()[0] - m.x - m.width) <= 2; })()"),
+                         "menu clamped at right edge")
                 second_body = f"{second_popup}._delegate.box.get_children()[1]"
                 second_categories = f"{second_body}.get_children()[2].get_children()[1].get_children()[0]"
                 wait_for(lambda: [round(v) for v in evaluate(

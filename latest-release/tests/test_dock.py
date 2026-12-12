@@ -132,7 +132,8 @@ class DockTests(unittest.TestCase):
                          "PREVIOUS_BUTTON_GAP_EXTENSION_HASH", "PREVIOUS_MENU_EXTENSION_HASH",
                          "PREVIOUS_CLASSIC_VIEW_EXTENSION_HASH", "PREVIOUS_CLASSIC_LAYOUT_EXTENSION_HASH",
                          "PREVIOUS_CLASSIC_CATEGORIES_EXTENSION_HASH", "PREVIOUS_CLASSIC_RESIZE_EXTENSION_HASH",
-                         "PREVIOUS_CLASSIC_SCROLL_EXTENSION_HASH", "PREVIOUS_CLASSIC_COLUMNS_EXTENSION_HASH"):
+                         "PREVIOUS_CLASSIC_SCROLL_EXTENSION_HASH", "PREVIOUS_CLASSIC_COLUMNS_EXTENSION_HASH",
+                         "PREVIOUS_CLASSIC_ALIGNMENT_EXTENSION_HASH"):
             with self.subTest(constant=constant):
                 (self.manager.extension_dir / "extension.js").write_bytes(old_script)
                 self.settings.reloaded.clear()
